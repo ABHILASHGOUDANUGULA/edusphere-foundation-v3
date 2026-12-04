@@ -1,0 +1,709 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  Activity, ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen,
+  Check, CheckCircle2, ChevronDown, Cloud, CloudUpload,
+  FileCheck2, FileText, GraduationCap, HardDrive, Layers3,
+  Library, ListChecks, Menu, RefreshCw, Search, Settings2, ShieldCheck,
+  Sparkles, UploadCloud, X, Zap, AlertCircle, Clock3,
+  BookMarked, Plus, Trash2, ExternalLink,
+} from "lucide-react";
+
+type Section = "upload" | "drive" | "instructions" | "resources" | "activity";
+type ResourceType =
+  | "Lesson Plan" | "Worksheet" | "Student Notes" | "Assessment"
+  | "Learning Game" | "Mind Map" | "Presentation" | "Teaching Aid";
+
+type Analysis = {
+  fileName: string;
+  pageCount: number;
+  characterCount: number;
+  extractedText: string;
+  message?: string;
+};
+
+type GeneratedDraft = {
+  id: string;
+  chapterId?: string;
+  title: string;
+  resourceType: ResourceType;
+  grade: string;
+  subject: string;
+  chapter: string;
+  content: string;
+  createdAt: string;
+};
+
+const RESOURCE_TYPES: ResourceType[] = [
+  "Lesson Plan", "Worksheet", "Student Notes", "Assessment",
+  "Learning Game", "Mind Map", "Presentation", "Teaching Aid",
+];
+
+const NAV: { id: Section; label: string; description: string; icon: typeof UploadCloud }[] = [
+  { id: "upload", label: "PDF Upload", description: "Add and process textbook PDFs", icon: UploadCloud },
+  { id: "drive", label: "Google Drive", description: "Automate incoming documents", icon: HardDrive },
+  { id: "instructions", label: "Instruction Centre", description: "Reusable AI instructions", icon: BookMarked },
+  { id: "resources", label: "Generated Resources", description: "Browse and review outputs", icon: Library },
+  { id: "activity", label: "Generation Activity", description: "Track processing jobs", icon: Activity },
+];
+
+const SECTION_META: Record<Section, { title: string; subtitle: string; icon: typeof UploadCloud }> = {
+  upload: {
+    title: "PDF Upload",
+    subtitle: "Bring a textbook or chapter PDF into your resource-production workflow.",
+    icon: UploadCloud,
+  },
+  drive: {
+    title: "Google Drive Automation",
+    subtitle: "Prepare a monitored Drive workflow for automatic chapter processing.",
+    icon: HardDrive,
+  },
+  instructions: {
+    title: "Instruction Centre",
+    subtitle: "Create consistent, reusable guidance for every resource type.",
+    icon: BookMarked,
+  },
+  resources: {
+    title: "Generated Resources",
+    subtitle: "Review generated teaching materials and organise them by type or chapter.",
+    icon: Library,
+  },
+  activity: {
+    title: "Generation Activity",
+    subtitle: "Follow document analysis and resource-generation progress.",
+    icon: Activity,
+  },
+};
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function AppBadge({ children, tone = "neutral" }: { children: React.ReactNode; tone?: "neutral" | "success" | "warning" | "purple" | "blue" }) {
+  return <span className={`es-badge es-badge-${tone}`}>{children}</span>;
+}
+
+export default function Dashboard() {
+  const supabase = useMemo(() => createSupabaseBrowserClient(), []);
+  const [userId, setUserId] = useState("");
+  const [classes, setClasses] = useState<{id:string;name:string;sort_order:number}[]>([]);
+  const [subjects, setSubjects] = useState<{id:string;class_id:string;name:string}[]>([]);
+  const [chapterOptions, setChapterOptions] = useState<{id:string;lesson_name:string;lesson_number:string|null}[]>([]);
+  const [chapterId, setChapterId] = useState("");
+  const [newSubjectName, setNewSubjectName] = useState("");
+  const [active, setActive] = useState<Section>("upload");
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [error, setError] = useState("");
+  const [grade, setGrade] = useState("Class 5");
+  const [subject, setSubject] = useState("Mathematics");
+  const [curriculum, setCurriculum] = useState("NCERT / CBSE");
+  const [chapter, setChapter] = useState("");
+  const [language, setLanguage] = useState("English");
+  const [duration, setDuration] = useState("40 minutes");
+  const [requirements, setRequirements] = useState("");
+  const [selectedTypes, setSelectedTypes] = useState<ResourceType[]>([...RESOURCE_TYPES]);
+  const [draftType, setDraftType] = useState<ResourceType>("Lesson Plan");
+  const [generating, setGenerating] = useState(false);
+  const [draft, setDraft] = useState<GeneratedDraft | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftContent, setDraftContent] = useState("");
+  const [search, setSearch] = useState("");
+  const [viewMode, setViewMode] = useState<"type" | "chapter">("type");
+  const [instructionType, setInstructionType] = useState<ResourceType>("Lesson Plan");
+  const [instructionText, setInstructionText] = useState(
+    "Use the uploaded textbook chapter as the primary source. Align the output with the relevant curriculum and grade. Keep language age-appropriate, practical and classroom-ready. Do not invent textbook facts or chapter details."
+  );
+  const [driveFolder, setDriveFolder] = useState("");
+  const [driveEnabled, setDriveEnabled] = useState(false);
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveSyncing, setDriveSyncing] = useState(false);
+  const [driveInbox, setDriveInbox] = useState<{id:string;file_name:string;status:string;error_message:string|null;storage_path:string|null}[]>([]);
+  const [driveSyncMessage, setDriveSyncMessage] = useState("");
+  const [driveNextPageToken, setDriveNextPageToken] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<GeneratedDraft[]>([]);
+  const [jobs, setJobs] = useState<{ id: string; name: string; status: string; detail: string; time: string }[]>([]);
+
+  const fileInput = useRef<HTMLInputElement>(null);
+  const meta = SECTION_META[active];
+  const selectedClass = classes.find((item) => item.name === grade);
+  const selectedSubject = subjects.find((item) => item.name === subject && item.class_id === selectedClass?.id);
+  const selectedClassId = selectedClass?.id;
+  const selectedSubjectId = selectedSubject?.id;
+
+  useEffect(() => {
+    let alive = true;
+    async function loadWorkspace() {
+      if (!supabase) { setError("Supabase is not configured. Check NEXT_PUBLIC_SUPABASE_URL and the public key."); return; }
+      const { data: auth, error: authError } = await supabase.auth.getUser();
+      if (authError || !auth.user) { setError("Please sign in to use the resource workspace."); return; }
+      if (!alive) return;
+      setUserId(auth.user.id);
+      const [{ data: classRows, error: classError }, { data: subjectRows, error: subjectError }] = await Promise.all([
+        supabase.from("academic_classes").select("id,name,sort_order").order("sort_order"),
+        supabase.from("subjects").select("id,class_id,name").order("name"),
+      ]);
+      if (!alive) return;
+      if (classError || subjectError) { setError(classError?.message || subjectError?.message || "Unable to load academic data."); return; }
+      const classList = classRows ?? [];
+      const subjectList = subjectRows ?? [];
+      setClasses(classList);
+      setSubjects(subjectList);
+      const initialClass = classList.find((row) => row.name === "Class 5") || classList[0];
+      if (initialClass) setGrade((current) => classList.some((row) => row.name === current) ? current : initialClass.name);
+      const firstSubject = subjectList.find((row) => row.class_id === initialClass?.id) || subjectList[0];
+      if (firstSubject) setSubject(firstSubject.name);
+      const { data: driveRow } = await supabase.from("drive_connections")
+        .select("source_folder_id,connection_status")
+        .eq("owner_id", auth.user.id).eq("provider", "google_drive").maybeSingle();
+      if (driveRow) {
+        setDriveFolder(driveRow.source_folder_id || "");
+        setDriveConnected(driveRow.connection_status === "connected");
+      }
+      const { data: driveFiles } = await supabase.from("drive_sync_files")
+        .select("id,file_name,status,error_message,storage_path")
+        .eq("owner_id", auth.user.id).order("discovered_at", { ascending: false }).limit(30);
+      if (driveFiles) setDriveInbox(driveFiles);
+    }
+    void loadWorkspace();
+    return () => { alive = false; };
+  }, [supabase]);
+
+  useEffect(() => {
+    if (!supabase || !userId || !selectedClassId || !selectedSubjectId) return;
+    let alive = true;
+    void supabase.from("chapters").select("id,lesson_name,lesson_number").eq("owner_id", userId).eq("class_id", selectedClassId).eq("subject_id", selectedSubjectId).eq("curriculum", curriculum).order("lesson_number").then(({data, error: queryError}) => {
+      if (!alive) return;
+      if (queryError) {
+        setError(`Unable to load chapters: ${queryError.message}`);
+        return;
+      }
+      setChapterOptions(data ?? []);
+      const first = data?.[0];
+      if (first) { setChapterId(first.id); setChapter(first.lesson_name); }
+      else { setChapterId(""); setChapter(""); }
+    });
+    return () => { alive = false; };
+  }, [supabase, userId, selectedClassId, selectedSubjectId, curriculum]);
+
+  useEffect(() => {
+    if (!supabase || !userId) return;
+    let alive = true;
+    async function loadSelectedInstruction() {
+      if (!supabase) return;
+      const baseQuery = supabase.from("instruction_profiles").select("instructions")
+        .eq("owner_id", userId).eq("resource_type", instructionType).eq("is_default", true);
+      const [{ data: chapterProfile }, { data: defaultProfiles }] = await Promise.all([
+        chapterId
+          ? supabase.from("chapter_instructions").select("instructions").eq("owner_id", userId).eq("chapter_id", chapterId).eq("resource_type", instructionType).maybeSingle()
+          : Promise.resolve({ data: null }),
+        baseQuery,
+      ]);
+      if (!alive) return;
+      const selected = chapterProfile?.instructions || defaultProfiles?.[0]?.instructions;
+      setInstructionText(selected || "Use the uploaded textbook chapter as the primary source. Align the output with the relevant curriculum and grade. Keep language age-appropriate, practical and classroom-ready. Do not invent textbook facts or chapter details.");
+    }
+    void loadSelectedInstruction();
+    return () => { alive = false; };
+  }, [supabase, userId, instructionType, chapterId]);
+
+  
+useEffect(() => {
+  if (!supabase || !userId || !chapterId) return;
+
+  let alive = true;
+
+  async function loadChapterWorkspace() {
+    if (!supabase) return;
+
+    const [{ data: draftRows }, { data: jobRows }] = await Promise.all([
+      supabase
+        .from("chapter_resource_drafts")
+        .select("id,title,resource_type,grade,subject,chapter,content,created_at,chapter_id")
+        .eq("owner_id", userId)
+        .eq("chapter_id", chapterId)
+        .order("created_at", { ascending: false }),
+
+      supabase
+        .from("generation_jobs")
+        .select("id,resource_type,status,error_message,created_at")
+        .eq("owner_id", userId)
+        .eq("chapter_id", chapterId)
+        .order("created_at", { ascending: false })
+        .limit(50),
+    ]);
+
+    if (!alive) return;
+
+    setDrafts(
+      (draftRows ?? []).map((row) => ({
+        id: row.id,
+        chapterId: row.chapter_id,
+        title: row.title,
+        resourceType: row.resource_type as ResourceType,
+        grade: row.grade,
+        subject: row.subject,
+        chapter: row.chapter,
+        content: row.content,
+        createdAt: row.created_at,
+      }))
+    );
+
+    setJobs(
+      (jobRows ?? []).map((row) => ({
+        id: row.id,
+        name: `${chapter} · ${row.resource_type}`,
+        status:
+          row.status === "completed"
+            ? "Completed"
+            : row.status === "failed"
+              ? "Failed"
+              : "Processing",
+        detail: row.error_message || `Persisted ${row.status} job`,
+        time: new Date(row.created_at).toLocaleString(),
+      }))
+    );
+  }
+
+  loadChapterWorkspace().catch((error) => {
+    console.error("Failed to load chapter workspace:", error);
+  });
+
+  return () => {
+    alive = false;
+  };
+}, [supabase, userId, chapterId, chapter]);
+
+
+  const filteredDrafts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return drafts.filter((item) =>
+      !q || [item.title, item.resourceType, item.grade, item.subject, item.chapter].some((v) => v.toLowerCase().includes(q))
+    );
+  }, [drafts, search]);
+
+  function navigate(section: Section) {
+    setActive(section);
+    setMobileOpen(false);
+    setError("");
+  }
+
+  function selectFile(event: ChangeEvent<HTMLInputElement>) {
+    const next = event.target.files?.[0] ?? null;
+    setError("");
+    setAnalysis(null);
+    setFile(next);
+    if (next && next.type !== "application/pdf" && !next.name.toLowerCase().endsWith(".pdf")) {
+      setFile(null);
+      setError("Please choose a PDF file.");
+    } else if (next && next.size > 20 * 1024 * 1024) {
+      setFile(null);
+      setError("The selected PDF is larger than 20 MB. Please choose a smaller file.");
+    }
+  }
+
+  async function analyzePdf() {
+    if (!file) { setError("Choose a PDF before starting analysis."); return; }
+    if (!supabase || !userId || !selectedClass || !selectedSubject) { setError("Sign in and select a valid class and subject before uploading."); return; }
+    if (!chapter.trim()) { setError("Enter a chapter name before analysing the PDF."); return; }
+    setAnalyzing(true); setError(""); setAnalysis(null);
+    const jobId = crypto.randomUUID();
+    let uploadedStoragePath = "";
+    let uploadedFileId = "";
+    let chapterTextSaved = false;
+    setJobs((old) => [{ id: jobId, name: file.name, status: "Processing", detail: "Uploading source PDF and extracting text", time: new Date().toLocaleString() }, ...old]);
+    try {
+      const storagePath = `${userId}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      uploadedStoragePath = storagePath;
+      const { error: uploadError } = await supabase.storage.from("source-pdfs").upload(storagePath, file, { contentType: "application/pdf", upsert: false });
+      if (uploadError) throw new Error(`Source PDF upload failed: ${uploadError.message}`);
+      let currentChapterId = chapterId;
+      if (!currentChapterId) {
+        const { data: existing } = await supabase.from("chapters").select("id").eq("owner_id", userId).eq("class_id", selectedClass.id).eq("subject_id", selectedSubject.id).eq("lesson_name", chapter.trim()).eq("curriculum", curriculum).maybeSingle();
+        if (existing?.id) currentChapterId = existing.id;
+        else {
+          const { data: created, error: chapterError } = await supabase.from("chapters").insert({ owner_id: userId, class_id: selectedClass.id, subject_id: selectedSubject.id, lesson_number: "", lesson_name: chapter.trim(), curriculum, source_type: "manual", processing_status: "pending" }).select("id").single();
+          if (chapterError || !created) throw new Error(`Chapter record could not be created: ${chapterError?.message || "No record returned"}`);
+          currentChapterId = created.id;
+        }
+        setChapterId(currentChapterId);
+      }
+      const { data: fileRow, error: fileError } = await supabase.from("chapter_files").insert({ owner_id: userId, chapter_id: currentChapterId, file_name: file.name, storage_path: storagePath, mime_type: "application/pdf", file_size: file.size, extraction_status: "processing" }).select("id").single();
+      if (fileError) throw new Error(`File record could not be saved: ${fileError.message}`);
+      uploadedFileId = fileRow.id;
+      const body = new FormData(); body.append("file", file);
+      const response = await fetch("/api/documents/analyze", { method: "POST", body });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || "PDF analysis failed.");
+      const result: Analysis = { fileName: data.fileName || file.name, pageCount: Number(data.pageCount || 0), characterCount: Number(data.characterCount || 0), extractedText: String(data.extractedText || ""), message: data.message };
+      const { error: updateError } = await supabase.from("chapters").update({ extracted_content: result.extractedText, processing_status: "completed", updated_at: new Date().toISOString() }).eq("id", currentChapterId).eq("owner_id", userId);
+      if (updateError) throw new Error(`Text was extracted but chapter update failed: ${updateError.message}`);
+      chapterTextSaved = true;
+      const { error: fileUpdateError } = await supabase.from("chapter_files").update({ extraction_status: "completed" }).eq("id", fileRow.id).eq("owner_id", userId);
+      if (fileUpdateError) throw new Error(`Text was saved, but the file status could not be updated: ${fileUpdateError.message}`);
+      setAnalysis(result);
+      setJobs((old) => old.map((job) => job.id === jobId ? { ...job, status: "Completed", detail: `${result.pageCount} pages · ${result.characterCount.toLocaleString()} characters saved to Supabase` } : job));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unable to analyse this PDF.";
+      if (uploadedFileId) {
+        await supabase.from("chapter_files").update({ extraction_status: "failed" }).eq("id", uploadedFileId).eq("owner_id", userId);
+      }
+      if (uploadedStoragePath && !chapterTextSaved) {
+        const { error: cleanupError } = await supabase.storage.from("source-pdfs").remove([uploadedStoragePath]);
+        if (cleanupError) console.error("Failed to remove incomplete PDF upload:", cleanupError.message);
+      }
+      setError(message); setJobs((old) => old.map((job) => job.id === jobId ? { ...job, status: "Failed", detail: message } : job));
+    } finally { setAnalyzing(false); }
+  }
+
+  function toggleType(type: ResourceType) {
+    setSelectedTypes((old) => old.includes(type) ? old.filter((x) => x !== type) : [...old, type]);
+  }
+
+  async function generateResource() {
+    if (!chapter.trim() || !analysis?.extractedText) { setError("Upload and analyse the chapter PDF first."); return; }
+    if (!supabase || !userId || !chapterId) { setError("The chapter is not linked to your Supabase workspace. Analyse the PDF again after selecting class and subject."); return; }
+    if (!selectedTypes.length) { setError("Select at least one resource type."); return; }
+    setGenerating(true); setError("");
+    const typesToGenerate = [...selectedTypes];
+    for (const type of typesToGenerate) {
+      const jobId = crypto.randomUUID();
+      setJobs((old) => [{ id: jobId, name: `${chapter} · ${type}`, status: "Processing", detail: "Creating persistent generation job", time: new Date().toLocaleString() }, ...old]);
+      let persistedJobId = "";
+      try {
+        const { data: job, error: jobError } = await supabase.from("generation_jobs").insert({ id: jobId, owner_id: userId, chapter_id: chapterId, resource_type: type, status: "processing", attempts: 1, input_data: { curriculum, grade, subject, chapter, language, duration, requirements } }).select("id").single();
+        if (jobError || !job) throw new Error(`Could not create generation job: ${jobError?.message || "No job returned"}`);
+        persistedJobId = job.id;
+        const { data: chapterInstruction } = await supabase.from("chapter_instructions").select("instructions").eq("owner_id", userId).eq("chapter_id", chapterId).eq("resource_type", type).maybeSingle();
+        const { data: defaultInstruction } = await supabase.from("instruction_profiles").select("instructions").eq("owner_id", userId).eq("resource_type", type).eq("is_default", true).maybeSingle();
+        const response = await fetch("/api/ai/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resourceType: type, curriculum, grade, subject, chapter, extractedText: analysis.extractedText, requirements: [chapterInstruction?.instructions, defaultInstruction?.instructions, requirements, "Use the extracted textbook content as the primary source. Do not invent textbook facts. Distinguish suggested activities from facts stated in the source."].filter(Boolean).join("\n\n"), duration, language }) });
+        const data = await response.json();
+        if (!response.ok || !data.success || typeof data.content !== "string" || !data.content.trim()) throw new Error(data.error || "The AI service did not return usable content.");
+        const title = `${chapter} — ${type}`;
+        const { data: saved, error: saveError } = await supabase.from("chapter_resource_drafts").insert({ owner_id: userId, chapter_id: chapterId, curriculum, grade, subject, chapter, title, resource_type: type, description: `AI-generated ${type} draft for teacher review`, content: data.content }).select("id").single();
+        if (saveError || !saved) throw new Error(`Generated content could not be saved: ${saveError?.message || "No draft returned"}`);
+        await supabase.from("generation_jobs").update({ status: "completed", output_data: { draft_id: saved.id, title }, completed_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", persistedJobId).eq("owner_id", userId);
+        const next: GeneratedDraft = { id: saved.id, chapterId, title, resourceType: type, grade, subject, chapter, content: data.content, createdAt: new Date().toISOString() };
+        setDraft(next); setDraftTitle(next.title); setDraftContent(next.content);
+        setDrafts((old) => [next, ...old.filter((item) => item.id !== next.id)]);
+        setJobs((old) => old.map((item) => item.id === jobId ? { ...item, status: "Completed", detail: "Draft saved in Supabase for teacher review" } : item));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Unable to generate the resource.";
+        if (persistedJobId) await supabase.from("generation_jobs").update({ status: "failed", error_message: message, completed_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", persistedJobId).eq("owner_id", userId);
+        setError(message); setJobs((old) => old.map((item) => item.id === jobId ? { ...item, status: "Failed", detail: message } : item));
+      }
+    }
+    setGenerating(false);
+  }
+
+  async function addSubject() {
+    if (!supabase || !userId || !selectedClass || !newSubjectName.trim()) { setError("Enter a subject name first."); return; }
+    const { data, error: insertError } = await supabase.from("subjects").insert({ class_id: selectedClass.id, name: newSubjectName.trim() }).select("id,class_id,name").single();
+    if (insertError || !data) { setError(`Unable to add subject: ${insertError?.message || "No subject returned"}`); return; }
+    setSubjects((old) => [...old, data].sort((a, b) => a.name.localeCompare(b.name)));
+    setSubject(data.name); setNewSubjectName(""); setError("");
+  }
+
+  
+async function saveDriveConfiguration() {
+  if (!supabase) { setError("Supabase client is not initialized."); return; }
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if (authError || !user) { setError(`Authentication failed: ${authError?.message || "Please sign in again."}`); return; }
+  if (user.id !== userId) { setError("Your session has changed. Refresh the page and try again."); return; }
+  const folderId = driveFolder.match(/(?:folders\/|id=)([a-zA-Z0-9_-]+)/)?.[1] || driveFolder.trim();
+  if (!folderId) { setError("Enter a Google Drive folder ID or folder URL."); return; }
+  if (!/^[a-zA-Z0-9_-]+$/.test(folderId)) { setError("The Google Drive folder ID contains invalid characters."); return; }
+  const { error: saveError } = await supabase.from("drive_connections").upsert({
+    owner_id: user.id, provider: "google_drive", source_folder_id: folderId,
+    connection_status: driveConnected ? "connected" : "not_connected",
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "owner_id,provider" });
+  if (saveError) { setError(`Unable to save Drive folder configuration: ${saveError.message}`); return; }
+  setDriveFolder(folderId);
+  setError("");
+  setDriveSyncMessage("Drive folder configuration saved successfully.");
+}
+
+async function syncDriveFolder(pageToken?: string) {
+  setDriveSyncing(true); setDriveSyncMessage(""); setError("");
+  try {
+    const response = await fetch("/api/drive/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pageToken: pageToken || undefined }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.success) throw new Error(data.error || "Drive sync failed.");
+    setDriveInbox(data.inbox || []);
+    setDriveNextPageToken(data.nextPageToken || null);
+    setDriveSyncMessage(`Scanned ${data.scanned} PDFs · imported ${data.imported} · already known ${data.alreadyKnown}.`);
+    setDriveConnected(true);
+  } catch (err) {
+    setError(err instanceof Error ? err.message : "Unable to sync Google Drive.");
+  } finally {
+    setDriveSyncing(false);
+  }
+}
+
+async function saveInstruction() {
+    if (!supabase || !userId) { setError("Please sign in before saving instructions."); return; }
+    if (!instructionText.trim()) { setError("Enter instruction text before saving."); return; }
+    if (chapterId) {
+      const { error: saveError } = await supabase.from("chapter_instructions").upsert({ owner_id: userId, chapter_id: chapterId, resource_type: instructionType, instructions: instructionText, settings: {} }, { onConflict: "chapter_id,resource_type" });
+      if (saveError) { setError(`Unable to save chapter instruction: ${saveError.message}`); return; }
+    } else {
+      const { data: existing } = await supabase.from("instruction_profiles").select("id").eq("owner_id", userId).eq("resource_type", instructionType).eq("profile_name", "Default").maybeSingle();
+      const result = existing?.id
+        ? await supabase.from("instruction_profiles").update({ instructions: instructionText, is_default: true, updated_at: new Date().toISOString() }).eq("id", existing.id).eq("owner_id", userId)
+        : await supabase.from("instruction_profiles").insert({ owner_id: userId, resource_type: instructionType, profile_name: "Default", instructions: instructionText, is_default: true });
+      if (result.error) { setError(`Unable to save instruction profile: ${result.error.message}`); return; }
+    }
+    setError("");
+  }
+
+  async function addDraftToSession() {
+    if (!draft || !draftTitle.trim() || !draftContent.trim()) {
+      setError("Add a title and content before adding this draft to the current session.");
+      return;
+    }
+    const saved = { ...draft, title: draftTitle.trim(), content: draftContent };
+    if (supabase && userId) {
+      const { error: updateError } = await supabase.from("chapter_resource_drafts").update({ title: saved.title, content: saved.content, updated_at: new Date().toISOString() }).eq("id", saved.id).eq("owner_id", userId);
+      if (updateError) { setError(`Unable to save draft changes: ${updateError.message}`); return; }
+    }
+    setDrafts((old) => [saved, ...old.filter((item) => item.id !== saved.id)]);
+    setDraft(saved);
+    setError("");
+    setActive("resources");
+  }
+
+  function downloadDraft() {
+    if (!draftContent.trim()) return;
+    const blob = new Blob([draftContent], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${(draftTitle || "edusphere-resource").replace(/[^\w-]+/g, "_")}.txt`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="es-shell">
+      <aside className={`es-sidebar ${mobileOpen ? "es-sidebar-open" : ""}`}>
+        <div className="es-brand">
+          <div className="es-brand-mark"><Layers3 size={22} /></div>
+          <div><strong>EDUSPHERE</strong><span>RESOURCE INTELLIGENCE</span></div>
+          <button className="es-mobile-close" onClick={() => setMobileOpen(false)} aria-label="Close navigation"><X size={18} /></button>
+        </div>
+
+        <div className="es-workspace-chip">
+          <div className="es-workspace-avatar">E</div>
+          <div><strong>Educator Workspace</strong><span>Personal workspace</span></div>
+          <ChevronDown size={15} />
+        </div>
+
+        <div className="es-nav-label">WORKSPACE</div>
+        <nav className="es-nav">
+          {NAV.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button key={item.id} className={`es-nav-item ${active === item.id ? "is-active" : ""}`} onClick={() => navigate(item.id)}>
+                <Icon size={18} />
+                <span><strong>{item.label}</strong><small>{item.description}</small></span>
+                {active === item.id && <span className="es-nav-indicator" />}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="es-sidebar-bottom">
+          <div className="es-security-note"><ShieldCheck size={17} /><span>Teacher review before publishing</span></div>
+          <div className="es-profile">
+            <div className="es-profile-avatar">ED</div>
+            <div><strong>Educator</strong><span>EDUSPHERE account</span></div>
+            <Settings2 size={17} />
+          </div>
+        </div>
+      </aside>
+
+      {mobileOpen && <button className="es-mobile-scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
+
+      <main className="es-main">
+        <header className="es-topbar">
+          <div className="es-topbar-left">
+            <button className="es-menu-button" onClick={() => setMobileOpen(true)} aria-label="Open navigation"><Menu size={20} /></button>
+            <div className="es-breadcrumb"><span>Workspace</span><span>/</span><strong>{meta.title}</strong></div>
+          </div>
+          <div className="es-topbar-right">
+            <div className="es-global-search"><Search size={16} /><input value={search} onChange={(e) => { setSearch(e.target.value); if (active !== "resources") setActive("resources"); }} placeholder="Search generated resources..." /></div>
+            <div className="es-top-avatar">ED</div>
+          </div>
+        </header>
+
+        <div className="es-content">
+          <div className="es-page-heading">
+            <div className="es-page-title">
+              <div className="es-page-icon"><meta.icon size={21} /></div>
+              <div><div className="es-eyebrow">EDUSPHERE WORKSPACE</div><h1>{meta.title}</h1><p>{meta.subtitle}</p></div>
+            </div>
+            <AppBadge tone="success"><span className="es-live-dot" /> Workspace ready</AppBadge>
+          </div>
+
+          {error && <div className="es-alert es-alert-error"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={16} /></button></div>}
+
+          {active === "upload" && (
+            <section className="es-page-stack">
+              <div className="es-welcome-banner">
+                <div className="es-welcome-copy">
+                  <AppBadge tone="purple">SOURCE-LED RESOURCE CREATION</AppBadge>
+                  <h2>One chapter. <span>Many meaningful resources.</span></h2>
+                  <p>Upload a textbook PDF, extract its content, then create teaching materials grounded in the source.</p>
+                  <div className="es-banner-points"><span><CheckCircle2 size={15} /> PDF text extraction</span><span><CheckCircle2 size={15} /> Teacher-selected outputs</span><span><CheckCircle2 size={15} /> Editable drafts</span></div>
+                </div>
+                <div className="es-banner-art" aria-hidden="true">
+                  <div className="es-art-orbit es-art-orbit-one" /><div className="es-art-orbit es-art-orbit-two" />
+                  <div className="es-art-core"><BookOpen size={38} /></div>
+                  <div className="es-art-float es-art-float-one"><FileText size={19} /></div>
+                  <div className="es-art-float es-art-float-two"><Sparkles size={19} /></div>
+                  <div className="es-art-float es-art-float-three"><GraduationCap size={20} /></div>
+                </div>
+              </div>
+
+              <div className="es-upload-grid">
+                <section className="es-panel es-upload-panel">
+                  <div className="es-panel-heading"><div><div className="es-eyebrow">STEP 01 · SOURCE DOCUMENT</div><h2>Upload textbook PDF</h2><p>Choose one chapter PDF to begin the manual workflow.</p></div><AppBadge tone="blue">PDF · up to 20 MB</AppBadge></div>
+                  <input ref={fileInput} className="es-hidden-input" type="file" accept=".pdf,application/pdf" onChange={selectFile} />
+                  <button className={`es-dropzone ${file ? "has-file" : ""}`} onClick={() => fileInput.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const dropped = e.dataTransfer.files?.[0]; if (dropped) selectFile({ target: { files: [dropped] } } as unknown as ChangeEvent<HTMLInputElement>); }}>
+                    <span className="es-drop-icon"><CloudUpload size={27} /></span>
+                    <strong>{file ? file.name : "Drag your PDF here or browse files"}</strong>
+                    <span>{file ? `${formatBytes(file.size)} · Ready for extraction` : "PDF format only · Maximum file size 20 MB"}</span>
+                    <span className="es-drop-browse">Choose PDF <ArrowUpRight size={14} /></span>
+                  </button>
+                  {file && <div className="es-file-row"><FileCheck2 size={18} /><div><strong>{file.name}</strong><span>{formatBytes(file.size)}</span></div><button onClick={() => { setFile(null); setAnalysis(null); if (fileInput.current) fileInput.current.value = ""; }} aria-label="Remove selected file"><Trash2 size={16} /></button></div>}
+                  <button className="es-primary-button es-full-button" onClick={analyzePdf} disabled={!file || analyzing}>
+                    {analyzing ? <><RefreshCw size={17} className="es-spin" /> Analysing PDF...</> : <><Zap size={17} /> Extract chapter content <ArrowRight size={16} /></>}
+                  </button>
+                  <p className="es-footnote"><ShieldCheck size={14} /> PDFs are stored in your private source-pdfs bucket; extracted chapter text is saved to Supabase.</p>
+                </section>
+
+                <section className="es-panel es-process-panel">
+                  <div className="es-eyebrow">PROCESS OVERVIEW</div><h2>From PDF to classroom resource</h2>
+                  <div className="es-process-list">
+                    <div className={`es-process-step ${file ? "is-ready" : ""}`}><span className="es-step-number">01</span><div><strong>Document intake</strong><small>Select a textbook or chapter PDF</small></div><span className="es-step-state">{file ? "Ready" : "Waiting"}</span></div>
+                    <div className={`es-process-step ${analysis ? "is-ready" : ""}`}><span className="es-step-number">02</span><div><strong>Text extraction</strong><small>PDF parsing and OCR analysis</small></div><span className="es-step-state">{analysis ? "Complete" : "Pending"}</span></div>
+                    <div className="es-process-step"><span className="es-step-number">03</span><div><strong>Resource generation</strong><small>Create selected teaching materials</small></div><span className="es-step-state">Next</span></div>
+                    <div className="es-process-step"><span className="es-step-number">04</span><div><strong>Teacher review</strong><small>Edit and approve each generated draft</small></div><span className="es-step-state">Review</span></div>
+                  </div>
+                </section>
+              </div>
+
+              {analysis && (
+                <section className="es-panel es-analysis-panel">
+                  <div className="es-analysis-heading"><div><AppBadge tone="success"><CheckCircle2 size={13} /> PDF analysed</AppBadge><h2>{analysis.fileName}</h2><p>{analysis.message || "Text extraction completed successfully."}</p></div><button className="es-secondary-button" onClick={() => setActive("activity")}>View activity <ArrowRight size={15} /></button></div>
+                  <div className="es-metric-grid"><div className="es-metric"><span>Pages</span><strong>{analysis.pageCount}</strong></div><div className="es-metric"><span>Characters extracted</span><strong>{analysis.characterCount.toLocaleString()}</strong></div><div className="es-metric"><span>Resource types selected</span><strong>{selectedTypes.length} / 8</strong></div></div>
+                  <details className="es-extracted-details"><summary>Preview extracted text <ChevronDown size={15} /></summary><pre>{analysis.extractedText.slice(0, 12000)}{analysis.extractedText.length > 12000 ? "\n\n… Preview shortened. The full extracted text is retained for this generation session." : ""}</pre></details>
+                </section>
+              )}
+
+              <section className="es-panel">
+                <div className="es-panel-heading"><div><div className="es-eyebrow">STEP 02 · RESOURCE PLAN</div><h2>Choose what to generate</h2><p>Select the resource types you need from this chapter.</p></div><button className="es-text-button" onClick={() => setSelectedTypes(selectedTypes.length === RESOURCE_TYPES.length ? [] : [...RESOURCE_TYPES])}>{selectedTypes.length === RESOURCE_TYPES.length ? "Clear selection" : "Select all"}</button></div>
+                <div className="es-resource-type-grid">
+                  {RESOURCE_TYPES.map((type, index) => {
+                    const icons = [BookOpen, FileText, BookMarked, ListChecks, Zap, Layers3, FileCheck2, GraduationCap];
+                    const TypeIcon = icons[index];
+                    const checked = selectedTypes.includes(type);
+                    return <button key={type} className={`es-resource-type ${checked ? "is-selected" : ""}`} onClick={() => toggleType(type)} aria-pressed={checked}><span className="es-resource-type-icon"><TypeIcon size={19} /></span><span><strong>{type}</strong><small>{["Structured teaching sequence","Practice and reinforcement","Learner-friendly chapter summary","Competency-focused checks","Playful learning concept","Visual concept organisation","Presentation-ready slides","Classroom teaching support"][index]}</small></span><span className="es-check">{checked && <Check size={14} />}</span></button>;
+                  })}
+                </div>
+                <div className="es-generation-controls">
+                  <label>Generate preview for<select value={draftType} onChange={(e) => setDraftType(e.target.value as ResourceType)}>{selectedTypes.map((type) => <option key={type}>{type}</option>)}</select></label>
+                  <label>Class<select value={grade} onChange={(e) => { setGrade(e.target.value); const cls = classes.find((x) => x.name === e.target.value); const first = subjects.find((x) => x.class_id === cls?.id); setSubject(first?.name || ""); setChapterId(""); setChapter(""); setAnalysis(null); }}>{classes.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
+                  <label>Subject<select value={subject} onChange={(e) => { setSubject(e.target.value); setChapterId(""); setChapter(""); setAnalysis(null); }}><option value="">Select subject</option>{subjects.filter((item) => item.class_id === selectedClass?.id).map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
+                  {!subjects.some((item) => item.class_id === selectedClass?.id) && <div className="es-wide-field"><label> No subjects found for this class — add one<input value={newSubjectName} onChange={(e) => setNewSubjectName(e.target.value)} placeholder="e.g. Mathematics" /></label><button className="es-secondary-button" onClick={() => void addSubject()}><Plus size={15}/> Add subject to academic database</button></div>}
+                  <label>Curriculum<select value={curriculum} onChange={(e) => setCurriculum(e.target.value)}><option>NCERT / CBSE</option><option>Telangana State Board</option><option>ICSE</option><option>Custom curriculum</option></select></label>
+                  <label>Existing chapter<select value={chapterId} onChange={(e) => { const id = e.target.value; const selected = chapterOptions.find((item) => item.id === id); setChapterId(id); setChapter(selected?.lesson_name || ""); setAnalysis(null); }}><option value="">Create a new chapter below</option>{chapterOptions.map((item) => <option key={item.id} value={item.id}>{item.lesson_number ? `${item.lesson_number}. ` : ""}{item.lesson_name}</option>)}</select></label>
+                  <label>Chapter / topic<input value={chapter} onChange={(e) => { setChapter(e.target.value); if (e.target.value !== chapterOptions.find((item) => item.id === chapterId)?.lesson_name) setChapterId(""); setAnalysis(null); }} placeholder="Enter chapter name" /></label>
+                  <label>Duration<input value={duration} onChange={(e) => setDuration(e.target.value)} placeholder="40 minutes" /></label>
+                  <label>Output language<select value={language} onChange={(e) => setLanguage(e.target.value)}><option>English</option><option>Hindi</option><option>Telugu</option></select></label>
+                  <label className="es-wide-field">Additional instructions<textarea rows={3} value={requirements} onChange={(e) => setRequirements(e.target.value)} placeholder="Mention competencies, learning outcomes, NCF/NEP alignment, number of questions, activities or format requirements..." /></label>
+                </div>
+                <div className="es-generate-row"><p><ShieldCheck size={15} /> Generated content is a draft and must be reviewed by a teacher.</p><button className="es-primary-button" onClick={generateResource} disabled={!analysis || selectedTypes.length === 0 || generating}>{generating ? <><RefreshCw size={16} className="es-spin" /> Generating...</> : <><Sparkles size={16} /> Generate {selectedTypes.length} selected resources <ArrowRight size={16} /></>}</button></div>
+              </section>
+
+              {draft && (
+                <section className="es-panel es-draft-panel">
+                  <div className="es-panel-heading"><div><AppBadge tone="purple">AI GENERATED DRAFT</AppBadge><h2>Review before adding to library</h2><p>Edit the title and content below. This draft is currently held in this browser session.</p></div><button className="es-secondary-button" onClick={downloadDraft}><ArrowDownToLine size={15} /> Download TXT</button></div>
+                  <label className="es-field-label">Resource title<input value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} /></label>
+                  <label className="es-field-label">Editable content<textarea className="es-draft-editor" value={draftContent} onChange={(e) => setDraftContent(e.target.value)} rows={18} /></label>
+                  <div className="es-generate-row"><span className="es-footnote">Drafts are persisted in chapter_resource_drafts and remain unpublished for teacher review.</span><button className="es-primary-button" onClick={addDraftToSession}><Plus size={16} /> Add to session library</button></div>
+                </section>
+              )}
+            </section>
+          )}
+
+          {active === "drive" && (
+            <section className="es-page-stack">
+              <div className="es-feature-card es-drive-feature"><div className="es-feature-icon"><HardDrive size={28} /></div><div><AppBadge tone="purple">AUTOMATION PROFILE</AppBadge><h2>Connect a Google Drive folder and import new PDFs into your private workspace.</h2><p>Authorize access to a source folder, scan for PDF files and import them for teacher-controlled chapter mapping and resource generation.</p></div><div className="es-feature-status"><AppBadge tone={driveConnected ? "success" : "warning"}>{driveConnected ? "Google connected" : "Setup required"}</AppBadge></div></div>
+              <div className="es-two-column">
+                <section className="es-panel"><div className="es-eyebrow">DRIVE SOURCE</div><h2>Folder configuration</h2><p className="es-muted">Save the source folder that EDUSPHERE should scan when you request a sync.</p><label className="es-field-label">Google Drive folder ID / URL<input value={driveFolder} onChange={(e) => setDriveFolder(e.target.value)} placeholder="Paste Google Drive folder URL or ID" /></label><div className="es-toggle-row"><div><strong>Enable future automation</strong><small>This preference is reserved for scheduled processing; current scans are started manually.</small></div><button className={`es-toggle ${driveEnabled ? "is-on" : ""}`} onClick={() => setDriveEnabled((v) => !v)} aria-pressed={driveEnabled}><span /></button></div><div className="es-alert es-alert-info"><AlertCircle size={17} /><span>Google OAuth and manual PDF import are available after setup. Scheduled polling, chapter splitting and automatic AI generation are not yet enabled.</span></div><div className="es-drive-actions">
+                  <button className="es-primary-button" onClick={() => void saveDriveConfiguration()}><Cloud size={16} /> Save folder</button>
+                  <a className="es-secondary-button" href="/api/drive/connect"><ExternalLink size={15} /> {driveConnected ? "Reconnect Google account" : "Connect Google account"}</a>
+                  <button className="es-secondary-button" onClick={() => void syncDriveFolder()} disabled={!driveConnected || driveSyncing}>
+                    <RefreshCw size={15} className={driveSyncing ? "es-spin" : ""} />
+                    {driveSyncing ? "Scanning..." : "Sync folder now"}
+                  </button>
+                </div>
+                {driveSyncMessage && <div className="es-alert es-alert-info">{driveSyncMessage}</div>}
+                {driveNextPageToken && <button className="es-secondary-button" onClick={() => void syncDriveFolder(driveNextPageToken)} disabled={driveSyncing}>Import next 20 PDFs</button>}
+                <div className="es-drive-inbox">
+                  <div className="es-eyebrow">DRIVE PDF INBOX</div>
+                  {driveInbox.length ? driveInbox.map((item) => <div className="es-drive-file" key={item.id}>
+                    <FileText size={16}/><span>{item.file_name}</span><AppBadge tone={item.status === "imported" || item.status === "processed" ? "success" : item.status === "failed" ? "warning" : "blue"}>{item.status}</AppBadge>
+                    {item.error_message && <small>{item.error_message}</small>}
+                  </div>) : <p className="es-muted">No Drive PDFs imported yet. Connect your Google account and sync the saved source folder.</p>}
+                </div>
+              </section>
+                <section className="es-panel"><div className="es-eyebrow">AUTOMATION BEHAVIOUR</div><h2>Default processing profile</h2><div className="es-setting-row"><span>PDF processing</span><strong>Scan and import PDFs</strong></div><div className="es-setting-row"><span>Resource generation</span><strong>Teacher-triggered after mapping</strong></div><div className="es-setting-row"><span>Library organisation</span><strong>Type + Class → Subject → Chapter</strong></div><div className="es-setting-row"><span>Publishing</span><strong>Teacher review required</strong></div><div className="es-setting-note"><ShieldCheck size={17} /> New resources should remain unpublished until reviewed.</div></section>
+              </div>
+            </section>
+          )}
+
+          {active === "instructions" && (
+            <section className="es-page-stack">
+              <div className="es-feature-card"><div className="es-feature-icon"><BookMarked size={27} /></div><div><AppBadge tone="purple">PROMPT LIBRARY</AppBadge><h2>Teach the AI how each resource should be made.</h2><p>Maintain reusable instructions and reference material for every resource type. Default and chapter-specific instructions are stored in your Supabase workspace.</p></div></div>
+              <section className="es-panel"><div className="es-instruction-layout"><div className="es-instruction-list"><div className="es-eyebrow">RESOURCE TYPES</div>{RESOURCE_TYPES.map((type) => <button key={type} className={`es-instruction-choice ${instructionType === type ? "is-active" : ""}`} onClick={() => setInstructionType(type)}><FileText size={16} /><span>{type}</span><ArrowRight size={14} /></button>)}</div><div className="es-instruction-editor"><div className="es-panel-heading"><div><div className="es-eyebrow">DEFAULT INSTRUCTION</div><h2>{instructionType}</h2><p>Reusable guidance for generating this resource type.</p></div><AppBadge tone="blue">Supabase instruction profile</AppBadge></div><textarea rows={12} value={instructionText} onChange={(e) => setInstructionText(e.target.value)} /><div className="es-reference-box"><div><BookOpen size={18} /><span><strong>Reference materials</strong><small>Reference-file upload is not included in this milestone.</small></span></div><button className="es-secondary-button" onClick={() => setError("Reference-file storage is not connected yet.")}><Plus size={15} /> Add reference</button></div><div className="es-generate-row"><span className="es-footnote">Save reusable guidance to your account or selected chapter.</span><button className="es-primary-button" onClick={() => void saveInstruction()}><Check size={16} /> Save instruction</button></div></div></div></section>
+            </section>
+          )}
+
+          {active === "resources" && (
+            <section className="es-page-stack">
+              <div className="es-library-toolbar"><div className="es-library-search"><Search size={16} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search title, chapter, class or subject..." /></div><div className="es-view-toggle"><button className={viewMode === "type" ? "is-active" : ""} onClick={() => setViewMode("type")}><Layers3 size={15} /> By type</button><button className={viewMode === "chapter" ? "is-active" : ""} onClick={() => setViewMode("chapter")}><BookOpen size={15} /> By chapter</button></div></div>
+              <div className="es-library-summary"><div><strong>{filteredDrafts.length}</strong><span>Session resources</span></div><div><strong>{new Set(filteredDrafts.map((x) => x.chapter)).size}</strong><span>Chapters represented</span></div><div><strong>{new Set(filteredDrafts.map((x) => x.resourceType)).size}</strong><span>Resource types</span></div></div>
+              {filteredDrafts.length === 0 ? <div className="es-empty-state"><div className="es-empty-icon"><Library size={27} /></div><h2>No resources in this session yet</h2><p>Analyse a PDF and generate a resource. Generated drafts are loaded from your Supabase account after selecting a chapter.</p><button className="es-primary-button" onClick={() => navigate("upload")}><UploadCloud size={16} /> Start with a PDF</button></div> : (
+                viewMode === "type" ? <div className="es-resource-library-grid">{filteredDrafts.map((item) => <article className="es-library-card" key={item.id}><div className="es-library-card-top"><span className="es-resource-type-icon"><FileText size={20} /></span><AppBadge tone="success">Draft</AppBadge></div><h3>{item.title}</h3><p>{item.grade} · {item.subject}</p><div className="es-library-card-meta"><span>{item.resourceType}</span><span>{new Date(item.createdAt).toLocaleDateString()}</span></div><button className="es-text-button" onClick={() => { setDraft(item); setDraftTitle(item.title); setDraftContent(item.content); navigate("upload"); }}>Open draft <ArrowUpRight size={14} /></button></article>)}</div> : (
+                  <div className="es-chapter-groups">{Object.entries(filteredDrafts.reduce<Record<string, GeneratedDraft[]>>((groups, item) => { const key = `${item.grade} / ${item.subject} / ${item.chapter}`; (groups[key] ||= []).push(item); return groups; }, {})).map(([key, items]) => <div className="es-chapter-group" key={key}><div><BookOpen size={18} /><strong>{key}</strong><AppBadge>{items.length} resources</AppBadge></div>{items.map((item) => <button key={item.id} onClick={() => { setDraft(item); setDraftTitle(item.title); setDraftContent(item.content); navigate("upload"); }}><FileText size={16} /><span>{item.title}</span><small>{item.resourceType}</small><ArrowUpRight size={14} /></button>)}</div>)}</div>
+                )
+              )}
+            </section>
+          )}
+
+          {active === "activity" && (
+            <section className="es-page-stack">
+              <div className="es-activity-summary"><div><span>Processing events</span><strong>{jobs.length}</strong></div><div><span>Completed</span><strong>{jobs.filter((x) => x.status === "Completed").length}</strong></div><div><span>Failed</span><strong>{jobs.filter((x) => x.status === "Failed").length}</strong></div><div><span>In progress</span><strong>{jobs.filter((x) => x.status === "Processing").length}</strong></div></div>
+              <section className="es-panel"><div className="es-panel-heading"><div><div className="es-eyebrow">RECENT JOBS</div><h2>Processing activity</h2><p>Generation events recorded during this browser session; durable job rows are stored in Supabase.</p></div><AppBadge tone="blue">Job records in Supabase</AppBadge></div>
+                {jobs.length ? <div className="es-job-list">{jobs.map((job) => <div className="es-job-row" key={job.id}><div className={`es-job-icon ${job.status.toLowerCase()}`}>{job.status === "Completed" ? <CheckCircle2 size={18} /> : job.status === "Failed" ? <AlertCircle size={18} /> : <RefreshCw size={18} className="es-spin" />}</div><div className="es-job-main"><strong>{job.name}</strong><span>{job.detail}</span><small>{job.time}</small></div><AppBadge tone={job.status === "Completed" ? "success" : job.status === "Failed" ? "warning" : "blue"}>{job.status}</AppBadge></div>)}</div> : <div className="es-empty-state es-empty-compact"><div className="es-empty-icon"><Activity size={25} /></div><h2>No processing activity yet</h2><p>PDF analysis and resource generation events will appear here.</p><button className="es-primary-button" onClick={() => navigate("upload")}><UploadCloud size={16} /> Upload a PDF</button></div>}
+              </section>
+              <div className="es-alert es-alert-info"><Clock3 size={17} /><span>Generation jobs are persisted in Supabase. Automatic background retries and scheduled processing require a separate worker service.</span></div>
+            </section>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

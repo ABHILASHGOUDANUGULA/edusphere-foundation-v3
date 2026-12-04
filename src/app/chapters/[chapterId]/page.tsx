@@ -1,0 +1,1135 @@
+
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useParams, useSearchParams } from 'next/navigation';
+import {
+  ArrowLeft,
+  BookOpen,
+  FileText,
+  Target,
+  Puzzle,
+  ClipboardCheck,
+  Sparkles,
+  Plus,
+  BookMarked,
+  Presentation,
+  Lightbulb,
+  Loader2,
+  FolderOpen,
+  ChevronRight,
+  GraduationCap,
+  Search,
+  Trash2,
+  X,
+  Save,
+  FilePlus2,
+} from 'lucide-react';
+import './chapter-workspace.css';
+import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+
+const tabs = [
+  { id: 'resources', label: 'Resources', icon: FolderOpen },
+  { id: 'outcomes', label: 'Learning Outcomes', icon: Target },
+  { id: 'activities', label: 'Activities', icon: Puzzle },
+  { id: 'assessments', label: 'Assessments', icon: ClipboardCheck },
+];
+
+const resourceTypes = [
+  {
+    title: 'Lesson Plans',
+    description: 'Structured teaching plans and classroom procedures.',
+    icon: BookOpen,
+  },
+  {
+    title: 'Student Notes',
+    description: 'Simple explanations and chapter summaries.',
+    icon: FileText,
+  },
+  {
+    title: 'Worksheets',
+    description: 'Practice exercises and printable learning sheets.',
+    icon: BookMarked,
+  },
+  {
+    title: 'Teaching Learning Materials',
+    description: 'Visual aids, flashcards, models and TLM.',
+    icon: Lightbulb,
+  },
+  {
+    title: 'Presentations',
+    description: 'Chapter-based classroom presentations.',
+    icon: Presentation,
+  },
+  {
+    title: 'Mind Maps',
+    description: 'Visual concept maps and revision material.',
+    icon: Sparkles,
+  },
+];
+
+type Resource = {
+  id: string;
+  title: string;
+  type: string;
+  description: string;
+  content: string;
+  curriculum: string;
+  grade: string;
+  subject: string;
+  chapter: string;
+  createdAt: string;
+};
+
+export default function ChapterWorkspace() {
+  const params = useParams<{ chapterId: string }>();
+  const searchParams = useSearchParams();
+
+  const chapterId = params.chapterId || '';
+  const curriculum = searchParams.get('curriculum') || 'NCERT';
+  const grade = searchParams.get('grade') || 'Grade';
+  const subject = searchParams.get('subject') || 'Subject';
+  const supabase = useMemo(() => createSupabaseBrowserClient(), []);
+  const [chapter, setChapter] = useState('');
+  const [chapterLoadError, setChapterLoadError] = useState('');
+
+  const [activeTab, setActiveTab] = useState('resources');
+  const [resources, setResources] = useState<Resource[]>([]);
+  const [storageReady, setStorageReady] = useState(false);
+
+  const [showEditor, setShowEditor] = useState(false);
+  const [selectedType, setSelectedType] = useState('Lesson Plans');
+  const [editingTitle, setEditingTitle] = useState('');
+  const [editingDescription, setEditingDescription] = useState('');
+  const [editingContent, setEditingContent] = useState('');
+  const [search, setSearch] = useState('');
+  const [activeFilter, setActiveFilter] = useState('All');
+  const [aiGenerating, setAiGenerating] = useState(false);
+const [aiRequirements, setAiRequirements] = useState('');
+const [aiDuration, setAiDuration] = useState('40 minutes');
+const [aiLanguage, setAiLanguage] = useState('English');
+const [aiError, setAiError] = useState('');
+const [aiModel, setAiModel] = useState('');
+const [kvsGenerating, setKvsGenerating] = useState(false);
+const [kvsError, setKvsError] = useState('');
+const [kvsSuccess, setKvsSuccess] = useState('');
+
+const [pdfFile, setPdfFile] = useState<File | null>(null);
+const [pdfAnalyzing, setPdfAnalyzing] = useState(false);
+const [pdfError, setPdfError] = useState('');
+const [pdfAnalysis, setPdfAnalysis] = useState<{
+  fileName: string;
+  pageCount: number;
+  pagesExtracted: number;
+  characterCount: number;
+  needsOCR: boolean;
+  message: string;
+  extractedText: string;
+} | null>(null);
+
+// KVS Lesson Plan — teacher-provided details
+const [teacherSection, setTeacherSection] = useState('A');
+const [enrolledStudents, setEnrolledStudents] = useState('');
+const [periodsRequired, setPeriodsRequired] = useState('10');
+const [commencementDate, setCommencementDate] = useState('');
+const [estimatedFrom, setEstimatedFrom] = useState('');
+const [estimatedTo, setEstimatedTo] = useState('');
+const [teacherName, setTeacherName] = useState('');
+const [schoolName, setSchoolName] = useState('Kendriya Vidyalaya');
+
+  // Load the chapter and its saved drafts from Supabase.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadWorkspace() {
+      if (!supabase) {
+        setChapterLoadError('Supabase is not configured.');
+        setStorageReady(true);
+        return;
+      }
+
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError || !authData.user) {
+        setChapterLoadError('Please sign in to access this chapter.');
+        setStorageReady(true);
+        return;
+      }
+
+      const { data: chapterRow, error: chapterError } = await supabase
+        .from('chapters')
+        .select('id, lesson_name, curriculum, class_id, subject_id')
+        .eq('id', chapterId)
+        .eq('owner_id', authData.user.id)
+        .single();
+
+      if (chapterError || !chapterRow) {
+        setChapterLoadError('This chapter could not be found or you do not have access to it.');
+        setStorageReady(true);
+        return;
+      }
+
+      if (cancelled) return;
+      setChapter(chapterRow.lesson_name);
+
+      const { data: draftRows, error: draftsError } = await supabase
+        .from('chapter_resource_drafts')
+        .select('id, owner_id, curriculum, grade, subject, chapter, title, resource_type, description, content, created_at')
+        .eq('owner_id', authData.user.id)
+        .eq('chapter_id', chapterId)
+        .order('updated_at', { ascending: false });
+
+      if (draftsError) {
+        setChapterLoadError(`Chapter opened, but saved resources could not be loaded. Apply migration 0003: ${draftsError.message}`);
+        setStorageReady(true);
+        return;
+      }
+
+      if (!cancelled) {
+        setResources((draftRows ?? []).map((row) => ({
+          id: row.id,
+          title: row.title,
+          type: row.resource_type,
+          description: row.description || '',
+          content: row.content,
+          curriculum: row.curriculum,
+          grade: row.grade,
+          subject: row.subject,
+          chapter: row.chapter,
+          createdAt: row.created_at,
+        })));
+        setStorageReady(true);
+      }
+    }
+
+    void loadWorkspace();
+    return () => { cancelled = true; };
+  }, [chapterId, supabase]);
+
+  function openEditor(type = 'Lesson Plans') {
+  setSelectedType(type);
+  setEditingTitle('');
+  setEditingDescription('');
+  setEditingContent('');
+
+  setAiRequirements('');
+  setAiDuration('40 minutes');
+  setAiLanguage('English');
+  setAiError('');
+  setAiModel('');
+  setTeacherSection('');
+setEnrolledStudents('');
+setPeriodsRequired('');
+setCommencementDate('');
+setEstimatedFrom('');
+setEstimatedTo('');
+setTeacherName('');
+
+  setShowEditor(true);
+}
+
+async function generateAIResource() {
+  if (aiGenerating) return;
+
+  setAiGenerating(true);
+  setAiError('');
+  setAiModel('');
+
+  try {
+    const response = await fetch('/api/ai/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        resourceType: selectedType,
+        curriculum,
+        grade,
+        subject,
+        chapter,
+        requirements: aiRequirements,
+        duration: aiDuration,
+        language: aiLanguage,
+        extractedText: pdfAnalysis?.extractedText || '',
+      }),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'AI generation failed.');
+    }
+
+    if (!data.content || typeof data.content !== 'string') {
+      throw new Error('The AI returned an empty response.');
+    }
+
+    setEditingTitle(
+      `${chapter} - ${selectedType}`
+    );
+
+    setEditingDescription(
+      `AI-generated ${selectedType.toLowerCase()} for ${grade} ${subject}.`
+    );
+
+    setEditingContent(data.content);
+    setAiModel(data.model || 'FreeLLMAPI');
+
+  } catch (error) {
+    setAiError(
+      error instanceof Error
+        ? error.message
+        : 'Unable to generate the resource.'
+    );
+  } finally {
+    setAiGenerating(false);
+  }
+}
+
+async function downloadKvsLessonPlan() {
+  if (kvsGenerating) return;
+
+  if (!teacherSection.trim() || !enrolledStudents.trim() ||
+      Number(enrolledStudents) < 1 || !periodsRequired.trim() ||
+      Number(periodsRequired) < 1 || !commencementDate) {
+    setKvsError('Please enter the section, enrolled student count, number of periods and commencement date.');
+    setKvsSuccess('');
+    return;
+  }
+
+  if (estimatedFrom && estimatedTo && estimatedTo < estimatedFrom) {
+    setKvsError('Estimated Period — To cannot be earlier than Estimated Period — From.');
+    setKvsSuccess('');
+    return;
+  }
+
+  setKvsGenerating(true);
+  setKvsError('');
+  setKvsSuccess('');
+
+  try {
+    const response = await fetch('/api/artifacts/lesson-plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        schoolName,
+        date: new Date().toISOString().slice(0, 10),
+        classSection: `${grade} - ${teacherSection.trim()}`,
+        subject,
+        lesson: chapter,
+        periodsRequired,
+        commencementDate,
+        estimatedFrom,
+        estimatedTo,
+        enrolledStudents,
+        developer: teacherName,
+      }),
+    });
+
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(data?.error || 'KVS lesson plan document generation failed.');
+    }
+
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('The KVS lesson plan generator returned an empty document.');
+
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = `EDUSPHERE-KVS-Lesson-Plan-${chapter.replace(/[^a-zA-Z0-9-_]+/g, '-') || 'Chapter'}.docx`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(objectUrl);
+
+    setKvsSuccess('KVS Lesson Plan DOCX generated and downloaded. The original two-page organizer template has been retained.');
+  } catch (error) {
+    setKvsError(error instanceof Error ? error.message : 'Unable to generate the KVS lesson plan.');
+  } finally {
+    setKvsGenerating(false);
+  }
+}
+
+async function analyzeNCERTPdf() {
+  if (!pdfFile || pdfAnalyzing) return;
+
+  setPdfAnalyzing(true);
+  setPdfError('');
+  setPdfAnalysis(null);
+
+  try {
+    const formData = new FormData();
+    formData.append('file', pdfFile);
+
+    const response = await fetch('/api/documents/analyze', {
+      method: 'POST',
+      body: formData,
+    });
+
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'PDF analysis failed.');
+    }
+
+    setPdfAnalysis({
+      fileName: data.fileName,
+      pageCount: data.pageCount,
+      pagesExtracted: data.pagesExtracted,
+      characterCount: data.characterCount,
+      needsOCR: data.needsOCR,
+      message: data.message,
+      extractedText: data.extractedText,
+    });
+  } catch (error) {
+    setPdfError(
+      error instanceof Error
+        ? error.message
+        : 'Unable to analyse the PDF.'
+    );
+  } finally {
+    setPdfAnalyzing(false);
+  }
+}
+
+
+
+  async function saveResource() {
+    if (!editingTitle.trim()) {
+      alert('Please enter a resource title.');
+      return;
+    }
+    if (!editingContent.trim()) {
+      alert('Please enter the resource content.');
+      return;
+    }
+    if (!supabase || !chapterId) {
+      alert('Supabase is not available for saving.');
+      return;
+    }
+
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError || !authData.user) {
+      alert('Your session has expired. Please sign in again.');
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('chapter_resource_drafts')
+      .insert({
+        owner_id: authData.user.id,
+        chapter_id: chapterId,
+        curriculum,
+        grade,
+        subject,
+        chapter,
+        title: editingTitle.trim(),
+        resource_type: selectedType,
+        description: editingDescription.trim(),
+        content: editingContent.trim(),
+      })
+      .select('id,created_at')
+      .single();
+
+    if (error || !data) {
+      alert(`Unable to save resource: ${error?.message || 'Unknown database error'}`);
+      return;
+    }
+
+    const newResource: Resource = {
+      id: data.id,
+      title: editingTitle.trim(),
+      type: selectedType,
+      description: editingDescription.trim(),
+      content: editingContent.trim(),
+      curriculum,
+      grade,
+      subject,
+      chapter,
+      createdAt: data.created_at,
+    };
+    setResources((previous) => [newResource, ...previous]);
+    setShowEditor(false);
+  }
+
+  async function deleteResource(id: string) {
+    const confirmed = window.confirm('Are you sure you want to delete this resource?');
+    if (!confirmed || !supabase) return;
+
+    const { data: authData } = await supabase.auth.getUser();
+    if (!authData.user) {
+      alert('Please sign in again.');
+      return;
+    }
+
+    const { error } = await supabase
+      .from('chapter_resource_drafts')
+      .delete()
+      .eq('id', id)
+      .eq('owner_id', authData.user.id)
+      .eq('chapter_id', chapterId);
+
+    if (error) {
+      alert(`Unable to delete resource: ${error.message}`);
+      return;
+    }
+    setResources((previous) => previous.filter((item) => item.id !== id));
+  }
+
+  const visibleResources = resources.filter((resource) => {
+    const matchesFilter =
+      activeFilter === 'All' || resource.type === activeFilter;
+
+    const searchText =
+      `${resource.title} ${resource.description} ${resource.content}`.toLowerCase();
+
+    return matchesFilter && searchText.includes(search.toLowerCase());
+  });
+
+  return (
+    <main className="chapter-page">
+      <header className="chapter-topbar">
+        <Link href="/academics" className="chapter-back">
+          <ArrowLeft size={17} />
+          Academic Explorer
+        </Link>
+
+        <div className="chapter-brand">
+          <div className="chapter-brand-icon">
+            <GraduationCap size={21} />
+          </div>
+          <div>
+            <strong>EDUSPHERE</strong>
+            <small>CHAPTER WORKSPACE</small>
+          </div>
+        </div>
+      </header>
+
+      <section className="chapter-hero">
+        <div className="chapter-eyebrow">
+          <BookOpen size={14} />
+          CHAPTER LEARNING SPACE
+        </div>
+
+        <h1>{chapter || 'Loading chapter…'}</h1>
+        {chapterLoadError && <p role="alert" className="ai-error-message">{chapterLoadError}</p>}
+
+        <p>
+          Explore teaching resources, learning outcomes, classroom
+          activities and assessments for this chapter.
+        </p>
+
+        <div className="chapter-breadcrumb">
+          <span>{curriculum}</span>
+          <ChevronRight size={13} />
+          <span>{grade}</span>
+          <ChevronRight size={13} />
+          <span>{subject}</span>
+        </div>
+      </section>
+
+      <section className="chapter-content">
+        <div className="chapter-section-heading">
+          <div>
+            <span className="chapter-section-eyebrow">
+              TEACHER WORKSPACE
+            </span>
+            <h2>Chapter resources and learning tools</h2>
+            <p>
+              Create and organize teaching materials for this chapter.
+            </p>
+          </div>
+
+          <button
+            className="chapter-add-button"
+            onClick={() => openEditor()}
+          >
+            <Plus size={16} />
+            Add resource
+          </button>
+        </div>
+
+        <nav className="chapter-tabs">
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              className={activeTab === id ? 'active' : ''}
+              onClick={() => setActiveTab(id)}
+            >
+              <Icon size={16} />
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        {activeTab === 'resources' && (
+          <div className="chapter-resource-section">
+            <div className="chapter-subheading">
+              <div>
+                <h3>Teaching resources</h3>
+                <p>
+                  {resources.length} saved resource
+                  {resources.length === 1 ? '' : 's'} in this chapter.
+                </p>
+              </div>
+              <span>{resourceTypes.length} categories</span>
+            </div>
+
+            <div className="chapter-resource-grid">
+              {resourceTypes.map(({ title, description, icon: Icon }) => {
+                const count = resources.filter(
+                  (resource) => resource.type === title
+                ).length;
+
+                return (
+                  <article className="chapter-resource-card" key={title}>
+                    <div className="chapter-resource-icon">
+                      <Icon size={21} />
+                    </div>
+                    <h3>{title}</h3>
+                    <p>{description}</p>
+                    <span className="resource-count">
+                      {count} saved
+                    </span>
+                    <button onClick={() => openEditor(title)}>
+                      Create resource <ChevronRight size={14} />
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="saved-resources">
+              <div className="saved-resources-heading">
+                <div>
+                  <h3>Saved chapter resources</h3>
+                  <p>View and manage materials created for this chapter.</p>
+                </div>
+                <span>{resources.length} total</span>
+              </div>
+
+              <div className="resource-toolbar">
+                <div className="resource-search">
+                  <Search size={17} />
+                  <input
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Search resources..."
+                  />
+                </div>
+
+                <select
+                  value={activeFilter}
+                  onChange={(event) => setActiveFilter(event.target.value)}
+                  aria-label="Filter resources by category"
+                >
+                  <option value="All">All categories</option>
+                  {resourceTypes.map((type) => (
+                    <option key={type.title} value={type.title}>
+                      {type.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {!storageReady ? (
+                <div className="resource-empty">
+                  Loading saved resources...
+                </div>
+              ) : visibleResources.length === 0 ? (
+                <div className="resource-empty">
+                  <FilePlus2 size={28} />
+                  <h4>No resources found</h4>
+                  <p>
+                    Create your first chapter resource or change the search
+                    and category filter.
+                  </p>
+                  <button onClick={() => openEditor()}>
+                    <Plus size={15} /> Create first resource
+                  </button>
+                </div>
+              ) : (
+                <div className="saved-resource-list">
+                  {visibleResources.map((resource) => (
+                    <article className="saved-resource-card" key={resource.id}>
+                      <div className="saved-resource-icon">
+                        <FileText size={20} />
+                      </div>
+
+                      <div className="saved-resource-details">
+                        <span>{resource.type}</span>
+                        <h4>{resource.title}</h4>
+                        <p>
+                          {resource.description ||
+                            resource.content.slice(0, 140)}
+                        </p>
+                        <small>
+                          Saved {new Date(resource.createdAt).toLocaleString()}
+                        </small>
+                      </div>
+
+                      <button
+                        className="resource-delete"
+                        onClick={() => deleteResource(resource.id)}
+                        title="Delete resource"
+                        aria-label={`Delete ${resource.title}`}
+                      >
+                        <Trash2 size={17} />
+                      </button>
+
+                      <details className="resource-view">
+                        <summary>View content</summary>
+                        <div className="resource-content-preview">
+                          {resource.content}
+                        </div>
+                      </details>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'outcomes' && (
+          <div className="chapter-placeholder">
+            <Target size={30} />
+            <h3>Learning Outcomes</h3>
+            <p>
+              Define competencies, curricular goals and measurable
+              learning outcomes for this chapter.
+            </p>
+            <span>Outcome management will be implemented in a later step.</span>
+          </div>
+        )}
+
+        {activeTab === 'activities' && (
+          <div className="chapter-placeholder">
+            <Puzzle size={30} />
+            <h3>Chapter Activities</h3>
+            <p>
+              Organize classroom activities, projects, experiments,
+              interactive games and hands-on experiences.
+            </p>
+            <span>Activity management will be implemented in a later step.</span>
+          </div>
+        )}
+
+        {activeTab === 'assessments' && (
+          <div className="chapter-placeholder">
+            <ClipboardCheck size={30} />
+            <h3>Chapter Assessments</h3>
+            <p>
+              Build question banks, worksheets, quizzes and
+              competency-based assessments.
+            </p>
+            <span>Assessment management will be implemented in a later step.</span>
+          </div>
+        )}
+
+        <div className="chapter-info-banner">
+          <FolderOpen size={17} />
+          <span>
+            Chapter resources are saved in your authenticated Supabase account. AI drafts use extracted PDF text when supplied and remain editable before saving.
+          </span>
+        </div>
+      </section>
+
+      <footer className="chapter-footer">
+        EDUSPHERE · UNIVERSAL EDUCATIONAL RESOURCE HUB
+      </footer>
+
+      {showEditor && (
+        <div
+          className="resource-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowEditor(false);
+            }
+          }}
+        >
+          <section
+            className="resource-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="resource-modal-title"
+          >
+            <div className="resource-modal-header">
+              <div>
+                <span>CHAPTER RESOURCE EDITOR</span>
+                <h2 id="resource-modal-title">Create a resource</h2>
+              </div>
+              <button
+                onClick={() => setShowEditor(false)}
+                aria-label="Close editor"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="resource-context">
+              <strong>{chapter}</strong>
+              <span>{grade} · {subject} · {curriculum}</span>
+            </div>
+
+<div className="ai-generator-panel">
+  <div className="ai-generator-heading">
+    <div>
+      <span className="ai-generator-label">
+        NCERT DOCUMENT ANALYSER
+      </span>
+      <h3>
+        <FileText size={18} />
+        Upload textbook PDF
+      </h3>
+      <p>
+        Upload the chapter PDF to extract its text and prepare
+        the content for AI-powered educational resources.
+      </p>
+    </div>
+  </div>
+
+  <label htmlFor="ncert-pdf">Select NCERT PDF</label>
+  <input
+    id="ncert-pdf"
+    type="file"
+    accept=".pdf,application/pdf"
+    onChange={(event) => {
+      const file = event.target.files?.[0] || null;
+      setPdfFile(file);
+      setPdfAnalysis(null);
+      setPdfError('');
+    }}
+  />
+
+  {pdfFile && (
+    <p>
+      Selected file: <strong>{pdfFile.name}</strong>
+    </p>
+  )}
+
+  <button
+    type="button"
+    className="ai-generate-button"
+    onClick={analyzeNCERTPdf}
+    disabled={!pdfFile || pdfAnalyzing}
+  >
+    {pdfAnalyzing ? (
+      <>
+        <Loader2 size={17} className="ai-spinner" />
+        Analysing PDF...
+      </>
+    ) : (
+      <>
+        <FileText size={17} />
+        Analyse NCERT PDF
+      </>
+    )}
+  </button>
+
+  {pdfError && (
+    <div className="ai-error-message">
+      {pdfError}
+    </div>
+  )}
+
+  {pdfAnalysis && (
+    <div className="ai-success-message">
+      <h4>PDF analysis completed</h4>
+
+      <p>
+        <strong>File:</strong> {pdfAnalysis.fileName}
+      </p>
+      <p>
+        <strong>Total pages:</strong> {pdfAnalysis.pageCount}
+      </p>
+      <p>
+        <strong>Pages extracted:</strong> {pdfAnalysis.pagesExtracted}
+      </p>
+      <p>
+        <strong>Extracted characters:</strong>{" "}
+        {pdfAnalysis.characterCount.toLocaleString()}
+      </p>
+
+      <p>{pdfAnalysis.message}</p>
+
+      {pdfAnalysis.needsOCR && (
+        <p>
+          Scanned pages may require an OCR processing stage.
+        </p>
+      )}
+
+      <details>
+        <summary>Preview extracted textbook content</summary>
+        <textarea
+          readOnly
+          value={pdfAnalysis.extractedText}
+          rows={12}
+          style={{
+            width: '100%',
+            marginTop: '12px',
+            whiteSpace: 'pre-wrap',
+          }}
+        />
+      </details>
+    </div>
+  )}
+</div>
+
+
+
+<div className="ai-generator-panel">
+  <div className="ai-generator-heading">
+    <div>
+      <span className="ai-generator-label">EDUSPHERE AI STUDIO</span>
+      <h3>
+        <Sparkles size={18} />
+        KVS Lesson Plan Creator
+      </h3>
+      <p>
+        Enter the school and lesson details to generate the existing
+        two-page KVS Lesson Plan Organizer as an editable DOCX file.
+      </p>
+    </div>
+  </div>
+
+  <div className="kvs-form-grid">
+    <div>
+      <label htmlFor="kvs-school">School Name</label>
+      <input
+        id="kvs-school"
+        value={schoolName}
+        onChange={(e) => setSchoolName(e.target.value)}
+      />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-class">Class</label>
+      <input id="kvs-class" value={grade} readOnly />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-section">Section *</label>
+      <input
+        id="kvs-section"
+        value={teacherSection}
+        onChange={(e) => setTeacherSection(e.target.value)}
+        placeholder="A"
+        required
+      />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-subject">Subject</label>
+      <input id="kvs-subject" value={subject} readOnly />
+    </div>
+
+    <div className="kvs-full">
+      <label htmlFor="kvs-chapter">Lesson / Chapter / Unit</label>
+      <input id="kvs-chapter" value={chapter} readOnly />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-students">Number of Enrolled Students *</label>
+      <input
+        id="kvs-students"
+        type="number"
+        min="1"
+        value={enrolledStudents}
+        onChange={(e) => setEnrolledStudents(e.target.value)}
+        placeholder="e.g. 41"
+        required
+      />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-periods">Number of Periods Required *</label>
+      <input
+        id="kvs-periods"
+        type="number"
+        min="1"
+        max="100"
+        value={periodsRequired}
+        onChange={(e) => setPeriodsRequired(e.target.value)}
+        required
+      />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-start">Date of Commencement *</label>
+      <input
+        id="kvs-start"
+        type="date"
+        value={commencementDate}
+        onChange={(e) => setCommencementDate(e.target.value)}
+        required
+      />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-from">Estimated Period — From</label>
+      <input
+        id="kvs-from"
+        type="date"
+        value={estimatedFrom}
+        onChange={(e) => setEstimatedFrom(e.target.value)}
+      />
+    </div>
+
+    <div>
+      <label htmlFor="kvs-to">Estimated Period — To</label>
+      <input
+        id="kvs-to"
+        type="date"
+        value={estimatedTo}
+        onChange={(e) => setEstimatedTo(e.target.value)}
+      />
+    </div>
+
+    <div className="kvs-full">
+      <label htmlFor="kvs-teacher">Lesson Plan Developer</label>
+      <input
+        id="kvs-teacher"
+        value={teacherName}
+        onChange={(e) => setTeacherName(e.target.value)}
+        placeholder="Enter teacher's name"
+      />
+    </div>
+  </div>
+
+  <label htmlFor="ai-duration">Duration of each period</label>
+  <input
+    id="ai-duration"
+    value={aiDuration}
+    onChange={(e) => setAiDuration(e.target.value)}
+    placeholder="e.g. 40 minutes"
+  />
+
+  <label htmlFor="ai-language">Output Language</label>
+  <select
+    id="ai-language"
+    value={aiLanguage}
+    onChange={(e) => setAiLanguage(e.target.value)}
+  >
+    <option>English</option>
+    <option>Hindi</option>
+    <option>Telugu</option>
+  </select>
+
+  <label htmlFor="ai-requirements">
+    Additional Instructions / Teacher Suggestions
+  </label>
+  <textarea
+    id="ai-requirements"
+    value={aiRequirements}
+    onChange={(e) => setAiRequirements(e.target.value)}
+    placeholder="Paste NCERT competencies, curricular goals, learning outcomes, school instructions, specific teaching activities, assessment requirements or any other directions for AI..."
+    rows={7}
+  />
+
+  <div className="resource-editor-note">
+    <Lightbulb size={16} />
+    AI will use your instructions as additional guidance.
+    Source-based information and AI suggestions will be distinguished.
+  </div>
+
+  <button
+    type="button"
+    className="ai-generate-button"
+    onClick={downloadKvsLessonPlan}
+    disabled={kvsGenerating}
+  >
+    {kvsGenerating ? (
+      <>
+        <Loader2 size={17} className="ai-spinner" />
+        Preparing KVS DOCX...
+      </>
+    ) : (
+      <>
+        <FileText size={17} />
+        Download KVS Lesson Plan DOCX
+      </>
+    )}
+  </button>
+
+  {kvsError && (
+    <div className="ai-error-message" role="alert">{kvsError}</div>
+  )}
+
+  {kvsSuccess && (
+    <div className="ai-success-message" role="status">
+      <Sparkles size={14} />
+      {kvsSuccess}
+    </div>
+  )}
+</div>
+
+
+
+            <label htmlFor="resource-type">Resource category</label>
+            <select
+              id="resource-type"
+              value={selectedType}
+              onChange={(event) => setSelectedType(event.target.value)}
+            >
+              {resourceTypes.map((type) => (
+                <option key={type.title} value={type.title}>
+                  {type.title}
+                </option>
+              ))}
+            </select>
+
+            <label htmlFor="resource-title">Resource title *</label>
+            <input
+              id="resource-title"
+              value={editingTitle}
+              onChange={(event) => setEditingTitle(event.target.value)}
+              placeholder="e.g. Chapter lesson plan"
+              maxLength={120}
+            />
+
+            <label htmlFor="resource-description">Short description</label>
+            <input
+              id="resource-description"
+              value={editingDescription}
+              onChange={(event) =>
+                setEditingDescription(event.target.value)
+              }
+              placeholder="Briefly describe this resource"
+              maxLength={250}
+            />
+
+            <label htmlFor="resource-content">Resource content *</label>
+            <textarea
+              id="resource-content"
+              value={editingContent}
+              onChange={(event) => setEditingContent(event.target.value)}
+              placeholder="Write or paste the complete resource content here..."
+              rows={9}
+            />
+
+            <div className="resource-editor-note">
+              <FileText size={15} />
+              AI-generated content can be edited before saving.
+Resources are stored in your authenticated Supabase chapter workspace.
+            </div>
+
+            <div className="resource-modal-actions">
+              <button
+                className="resource-cancel"
+                onClick={() => setShowEditor(false)}
+              >
+                Cancel
+              </button>
+              <button className="resource-save" onClick={saveResource}>
+                <Save size={16} />
+                Save resource
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </main>
+  );
+}
