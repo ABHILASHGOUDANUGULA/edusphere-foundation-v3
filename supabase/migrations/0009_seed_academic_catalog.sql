@@ -34,13 +34,13 @@ with subject_group(class_names, subject_names) as (
     on pg_catalog.lower(pg_catalog.btrim(class_row.name)) = pg_catalog.lower(seeded_class.name)
   cross join lateral unnest(group_row.subject_names) as subject_name(name)
 )
-insert into public.subjects (class_id, name)
+insert into public.subjects (class_id, subjects)
 select seed.class_id, seed.subject_name
 from subject_seed seed
 where not exists (
   select 1 from public.subjects current_subject
   where current_subject.class_id = seed.class_id
-    and pg_catalog.lower(pg_catalog.btrim(current_subject.name)) = pg_catalog.lower(seed.subject_name)
+    and pg_catalog.lower(pg_catalog.btrim(current_subject.subjects)) = pg_catalog.lower(seed.subject_name)
 );
 
 commit;

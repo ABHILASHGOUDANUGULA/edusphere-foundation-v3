@@ -108,15 +108,19 @@ export default function AcademicEngine() {
     }
     const { data, error: queryError } = await supabase
       .from("subjects")
-      .select("id,class_id,name")
+      .select("id,class_id,subjects")
       .eq("class_id", gradeId)
-      .order("name");
+      .order("subjects");
     if (queryError) {
       setError(`Unable to load subjects: ${queryError.message}`);
       setSubjects([]);
       return;
     }
-    const rows = (data ?? []) as Subject[];
+    const rows = (data ?? []).map((row) => ({
+      id: row.id,
+      class_id: row.class_id,
+      name: row.subjects,
+    })) as Subject[];
     setSubjects(rows);
     if (!rows.some((row) => row.id === subjectId)) setSubjectId(rows[0]?.id ?? "");
   }, [supabase, gradeId, subjectId]);

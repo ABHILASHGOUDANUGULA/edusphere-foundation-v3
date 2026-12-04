@@ -8,8 +8,10 @@
 -- on conflict (id) do update set role = 'admin';
 begin;
 
-create or replace function public.admin_add_subject(p_class_id uuid, p_name text)
-returns setof public.subjects
+drop function if exists public.admin_add_subject(uuid, text);
+
+create function public.admin_add_subject(p_class_id uuid, p_name text)
+returns table(id uuid, class_id uuid, name text)
 language plpgsql
 security definer
 set search_path = ''
@@ -48,19 +50,19 @@ begin
   select s.* into subject_row
   from public.subjects s
   where s.class_id = p_class_id
-    and pg_catalog.lower(pg_catalog.btrim(s.name)) = pg_catalog.lower(normalized_name)
+    and pg_catalog.lower(pg_catalog.btrim(s.subjects)) = pg_catalog.lower(normalized_name)
   limit 1;
 
   if found then
-    return next subject_row;
+    return query select subject_row.id, subject_row.class_id, subject_row.subjects;
     return;
   end if;
 
-  insert into public.subjects (class_id, name)
+  insert into public.subjects (class_id, subjects)
   values (p_class_id, normalized_name)
   returning * into subject_row;
 
-  return next subject_row;
+  return query select subject_row.id, subject_row.class_id, subject_row.subjects;
 end;
 $$;
 

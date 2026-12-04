@@ -147,12 +147,16 @@ export default function Dashboard() {
       setUserId(auth.user.id);
       const [{ data: classRows, error: classError }, { data: subjectRows, error: subjectError }] = await Promise.all([
         supabase.from("academic_classes").select("id,name,sort_order").order("sort_order"),
-        supabase.from("subjects").select("id,class_id,name").order("name"),
+        supabase.from("subjects").select("id,class_id,subjects").order("subjects"),
       ]);
       if (!alive) return;
       if (classError || subjectError) { setError(classError?.message || subjectError?.message || "Unable to load academic data."); return; }
       const classList = classRows ?? [];
-      const subjectList = subjectRows ?? [];
+      const subjectList = (subjectRows ?? []).map((row) => ({
+        id: row.id,
+        class_id: row.class_id,
+        name: row.subjects,
+      }));
       setClasses(classList);
       setSubjects(subjectList);
       const initialClass = classList.find((row) => row.name === "Class 5") || classList[0];
