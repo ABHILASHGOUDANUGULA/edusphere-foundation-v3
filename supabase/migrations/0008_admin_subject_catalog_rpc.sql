@@ -2,6 +2,10 @@
 -- Teachers retain SELECT-only access to public.subjects.
 -- Bootstrap the first admin through a trusted Supabase SQL Editor operation;
 -- migration 0004 intentionally prevents users from promoting themselves.
+-- Bootstrap example (replace the email, and run as the project owner):
+-- insert into public.profiles (id, role)
+-- select id, 'admin' from auth.users where lower(email) = lower('admin@example.com')
+-- on conflict (id) do update set role = 'admin';
 begin;
 
 create or replace function public.admin_add_subject(p_class_id uuid, p_name text)
