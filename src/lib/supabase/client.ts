@@ -9,7 +9,6 @@ export function createSupabaseBrowserClient() {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!url || !key) {
-    console.error("Supabase environment variables are missing.");
     return null;
   }
 

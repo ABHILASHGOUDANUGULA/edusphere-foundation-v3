@@ -309,7 +309,10 @@ useEffect(() => {
 
   async function analyzePdf() {
     if (!file) { setError("Choose a PDF before starting analysis."); return; }
-    if (!supabase || !userId || !selectedClass || !selectedSubject) { setError("Sign in and select a valid class and subject before uploading."); return; }
+    if (!supabase) { setError("Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and a publishable or anon key to .env.local, then restart the dev server."); return; }
+    if (!userId) { setError("Your sign-in session is not ready. Sign in again, then retry the upload."); return; }
+    if (!selectedClass) { setError(classes.length ? "Choose a class before uploading." : "No classes are available. Check that the academic_classes table is populated and readable in Supabase."); return; }
+    if (!selectedSubject) { setError(subjects.some((item) => item.class_id === selectedClass.id) ? "Choose a subject before uploading." : `No subjects are available for ${selectedClass.name}. Add a subject to the academic catalog first.`); return; }
     if (!chapter.trim()) { setError("Enter a chapter name before analysing the PDF."); return; }
     setAnalyzing(true); setError(""); setAnalysis(null);
     const jobId = crypto.randomUUID();
