@@ -336,13 +336,17 @@ useEffect(() => {
         if (existing?.id) currentChapterId = existing.id;
         else {
           const { data: created, error: chapterError } = await supabase.from("chapters").insert({ owner_id: userId, class_id: selectedClass.id, subject_id: selectedSubject.id, lesson_number: "", lesson_name: chapter.trim(), curriculum, source_type: "manual", processing_status: "pending" }).select("id").single();
-          if (chapterError || !created) throw new Error(`Chapter record could not be created: ${chapterError?.message || "No record returned"}`);
+          if (chapterError || !created) throw new Error(chapterError?.code === "42501"
+            ? "Chapter database permissions are missing. Apply supabase/migrations/0010_chapter_owner_access.sql in Supabase, then retry."
+            : `Chapter record could not be created: ${chapterError?.message || "No record returned"}`);
           currentChapterId = created.id;
         }
         setChapterId(currentChapterId);
       }
       const { data: fileRow, error: fileError } = await supabase.from("chapter_files").insert({ owner_id: userId, chapter_id: currentChapterId, file_name: file.name, storage_path: storagePath, mime_type: "application/pdf", file_size: file.size, extraction_status: "processing" }).select("id").single();
-      if (fileError) throw new Error(`File record could not be saved: ${fileError.message}`);
+      if (fileError) throw new Error(fileError.code === "42501"
+        ? "PDF file database permissions are missing. Apply supabase/migrations/0010_chapter_owner_access.sql in Supabase, then retry."
+        : `File record could not be saved: ${fileError.message}`);
       uploadedFileId = fileRow.id;
       const body = new FormData(); body.append("file", file);
       const response = await fetch("/api/documents/analyze", { method: "POST", body });
