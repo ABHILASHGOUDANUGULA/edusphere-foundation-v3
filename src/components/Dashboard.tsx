@@ -94,6 +94,7 @@ export default function Dashboard() {
   const [chapterOptions, setChapterOptions] = useState<{id:string;lesson_name:string;lesson_number:string|null}[]>([]);
   const [chapterId, setChapterId] = useState("");
   const [newSubjectName, setNewSubjectName] = useState("");
+  const [addingSubject, setAddingSubject] = useState(false);
   const [active, setActive] = useState<Section>("upload");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -406,10 +407,28 @@ useEffect(() => {
 
   async function addSubject() {
     if (!supabase || !userId || !selectedClass || !newSubjectName.trim()) { setError("Enter a subject name first."); return; }
-    const { data, error: insertError } = await supabase.from("subjects").insert({ class_id: selectedClass.id, name: newSubjectName.trim() }).select("id,class_id,name").single();
-    if (insertError || !data) { setError(`Unable to add subject: ${insertError?.message || "No subject returned"}`); return; }
-    setSubjects((old) => [...old, data].sort((a, b) => a.name.localeCompare(b.name)));
-    setSubject(data.name); setNewSubjectName(""); setError("");
+    const name = newSubjectName.trim();
+    const existing = subjects.find((item) => item.class_id === selectedClass.id && item.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+    if (existing) { setSubject(existing.name); setNewSubjectName(""); setError(""); return; }
+
+    setAddingSubject(true);
+    try {
+      const { data, error: insertError } = await supabase.rpc("admin_add_subject", { p_class_id: selectedClass.id, p_name: name });
+      if (insertError) {
+        setError(insertError.code === "42501"
+          ? "Only an academic administrator can add shared subjects. Ask your Supabase administrator to add this subject or grant your account the admin role."
+          : `Unable to add subject: ${insertError.message}`);
+        return;
+      }
+      const added = Array.isArray(data) ? data[0] : data;
+      if (!added) { setError("The subject was not returned. Refresh the catalog and try again."); return; }
+      setSubjects((old) => [...old.filter((item) => item.id !== added.id), added].sort((a, b) => a.name.localeCompare(b.name)));
+      setSubject(added.name); setNewSubjectName(""); setError("");
+    } catch (error) {
+      setError(error instanceof Error ? `Unable to add subject: ${error.message}` : "Unable to add subject. Check your connection and try again.");
+    } finally {
+      setAddingSubject(false);
+    }
   }
 
   
@@ -628,7 +647,7 @@ async function saveInstruction() {
                   <label>Generate preview for<select value={draftType} onChange={(e) => setDraftType(e.target.value as ResourceType)}>{selectedTypes.map((type) => <option key={type}>{type}</option>)}</select></label>
                   <label>Class<select value={grade} onChange={(e) => { setGrade(e.target.value); const cls = classes.find((x) => x.name === e.target.value); const first = subjects.find((x) => x.class_id === cls?.id); setSubject(first?.name || ""); setChapterId(""); setChapter(""); setAnalysis(null); }}>{classes.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
                   <label>Subject<select value={subject} onChange={(e) => { setSubject(e.target.value); setChapterId(""); setChapter(""); setAnalysis(null); }}><option value="">Select subject</option>{subjects.filter((item) => item.class_id === selectedClass?.id).map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
-                  {!subjects.some((item) => item.class_id === selectedClass?.id) && <div className="es-wide-field"><label> No subjects found for this class — add one<input value={newSubjectName} onChange={(e) => setNewSubjectName(e.target.value)} placeholder="e.g. Mathematics" /></label><button className="es-secondary-button" onClick={() => void addSubject()}><Plus size={15}/> Add subject to academic database</button></div>}
+                  {!subjects.some((item) => item.class_id === selectedClass?.id) && <div className="es-wide-field"><label> No subjects found for this class — add one<input value={newSubjectName} onChange={(e) => setNewSubjectName(e.target.value)} placeholder="e.g. Mathematics" maxLength={120} /></label><button className="es-secondary-button" onClick={() => void addSubject()} disabled={addingSubject || !newSubjectName.trim()}>{addingSubject ? <><RefreshCw size={15} className="es-spin"/> Adding...</> : <><Plus size={15}/> Add subject (admin)</>}</button></div>}
                   <label>Curriculum<select value={curriculum} onChange={(e) => setCurriculum(e.target.value)}><option>NCERT / CBSE</option><option>Telangana State Board</option><option>ICSE</option><option>Custom curriculum</option></select></label>
                   <label>Existing chapter<select value={chapterId} onChange={(e) => { const id = e.target.value; const selected = chapterOptions.find((item) => item.id === id); setChapterId(id); setChapter(selected?.lesson_name || ""); setAnalysis(null); }}><option value="">Create a new chapter below</option>{chapterOptions.map((item) => <option key={item.id} value={item.id}>{item.lesson_number ? `${item.lesson_number}. ` : ""}{item.lesson_name}</option>)}</select></label>
                   <label>Chapter / topic<input value={chapter} onChange={(e) => { setChapter(e.target.value); if (e.target.value !== chapterOptions.find((item) => item.id === chapterId)?.lesson_name) setChapterId(""); setAnalysis(null); }} placeholder="Enter chapter name" /></label>
