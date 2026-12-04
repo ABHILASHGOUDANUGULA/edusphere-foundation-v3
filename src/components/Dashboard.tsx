@@ -389,7 +389,9 @@ useEffect(() => {
       let persistedJobId = "";
       try {
         const { data: job, error: jobError } = await supabase.from("generation_jobs").insert({ id: jobId, owner_id: userId, chapter_id: chapterId, resource_type: type, status: "processing", attempts: 1, input_data: { curriculum, grade, subject, chapter, language, duration, requirements } }).select("id").single();
-        if (jobError || !job) throw new Error(`Could not create generation job: ${jobError?.message || "No job returned"}`);
+        if (jobError || !job) throw new Error(jobError?.code === "42501"
+          ? "Generation job permissions are missing. Apply supabase/migrations/0011_teacher_resource_access.sql in Supabase, then retry."
+          : `Could not create generation job: ${jobError?.message || "No job returned"}`);
         persistedJobId = job.id;
         const { data: chapterInstruction } = await supabase.from("chapter_instructions").select("instructions").eq("owner_id", userId).eq("chapter_id", chapterId).eq("resource_type", type).maybeSingle();
         const { data: defaultInstruction } = await supabase.from("instruction_profiles").select("instructions").eq("owner_id", userId).eq("resource_type", type).eq("is_default", true).maybeSingle();
@@ -398,7 +400,9 @@ useEffect(() => {
         if (!response.ok || !data.success || typeof data.content !== "string" || !data.content.trim()) throw new Error(data.error || "The AI service did not return usable content.");
         const title = `${chapter} — ${type}`;
         const { data: saved, error: saveError } = await supabase.from("chapter_resource_drafts").insert({ owner_id: userId, chapter_id: chapterId, curriculum, grade, subject, chapter, title, resource_type: type, description: `AI-generated ${type} draft for teacher review`, content: data.content }).select("id").single();
-        if (saveError || !saved) throw new Error(`Generated content could not be saved: ${saveError?.message || "No draft returned"}`);
+        if (saveError || !saved) throw new Error(saveError?.code === "42501"
+          ? "Draft permissions are missing. Apply supabase/migrations/0011_teacher_resource_access.sql in Supabase, then retry."
+          : `Generated content could not be saved: ${saveError?.message || "No draft returned"}`);
         await supabase.from("generation_jobs").update({ status: "completed", output_data: { draft_id: saved.id, title }, completed_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", persistedJobId).eq("owner_id", userId);
         const next: GeneratedDraft = { id: saved.id, chapterId, title, resourceType: type, grade, subject, chapter, content: data.content, createdAt: new Date().toISOString() };
         setDraft(next); setDraftTitle(next.title); setDraftContent(next.content);
