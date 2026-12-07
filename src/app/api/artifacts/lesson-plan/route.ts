@@ -6,7 +6,6 @@ import {
   BorderStyle,
   Document,
   HeadingLevel,
-  PageOrientation,
   Packer,
   Paragraph,
   ShadingType,

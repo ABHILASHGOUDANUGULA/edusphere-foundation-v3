@@ -105,12 +105,6 @@ export default function ChapterWorkspace() {
   const [editingContent, setEditingContent] = useState('');
   const [search, setSearch] = useState('');
   const [activeFilter, setActiveFilter] = useState('All');
-  const [aiGenerating, setAiGenerating] = useState(false);
-const [aiRequirements, setAiRequirements] = useState('');
-const [aiDuration, setAiDuration] = useState('40 minutes');
-const [aiLanguage, setAiLanguage] = useState('English');
-const [aiError, setAiError] = useState('');
-const [aiModel, setAiModel] = useState('');
 const [kvsGenerating, setKvsGenerating] = useState(false);
 const [kvsError, setKvsError] = useState('');
 const [kvsSuccess, setKvsSuccess] = useState('');
@@ -212,11 +206,6 @@ const [schoolName, setSchoolName] = useState('Kendriya Vidyalaya');
   setEditingDescription('');
   setEditingContent('');
 
-  setAiRequirements('');
-  setAiDuration('40 minutes');
-  setAiLanguage('English');
-  setAiError('');
-  setAiModel('');
   setTeacherSection('');
 setEnrolledStudents('');
 setPeriodsRequired('');
@@ -226,64 +215,6 @@ setEstimatedTo('');
 setTeacherName('');
 
   setShowEditor(true);
-}
-
-async function generateAIResource() {
-  if (aiGenerating) return;
-
-  setAiGenerating(true);
-  setAiError('');
-  setAiModel('');
-
-  try {
-    const response = await fetch('/api/ai/generate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        resourceType: selectedType,
-        curriculum,
-        grade,
-        subject,
-        chapter,
-        requirements: aiRequirements,
-        duration: aiDuration,
-        language: aiLanguage,
-        extractedText: pdfAnalysis?.extractedText || '',
-      }),
-    });
-
-    const data = await response.json();
-
-    if (!response.ok || !data.success) {
-      throw new Error(data.error || 'AI generation failed.');
-    }
-
-    if (!data.content || typeof data.content !== 'string') {
-      throw new Error('The AI returned an empty response.');
-    }
-
-    setEditingTitle(
-      `${chapter} - ${selectedType}`
-    );
-
-    setEditingDescription(
-      `AI-generated ${selectedType.toLowerCase()} for ${grade} ${subject}.`
-    );
-
-    setEditingContent(data.content);
-    setAiModel(data.model || 'FreeLLMAPI');
-
-  } catch (error) {
-    setAiError(
-      error instanceof Error
-        ? error.message
-        : 'Unable to generate the resource.'
-    );
-  } finally {
-    setAiGenerating(false);
-  }
 }
 
 async function downloadKvsLessonPlan() {
@@ -998,40 +929,9 @@ async function analyzeNCERTPdf() {
     </div>
   </div>
 
-  <label htmlFor="ai-duration">Duration of each period</label>
-  <input
-    id="ai-duration"
-    value={aiDuration}
-    onChange={(e) => setAiDuration(e.target.value)}
-    placeholder="e.g. 40 minutes"
-  />
-
-  <label htmlFor="ai-language">Output Language</label>
-  <select
-    id="ai-language"
-    value={aiLanguage}
-    onChange={(e) => setAiLanguage(e.target.value)}
-  >
-    <option>English</option>
-    <option>Hindi</option>
-    <option>Telugu</option>
-  </select>
-
-  <label htmlFor="ai-requirements">
-    Additional Instructions / Teacher Suggestions
-  </label>
-  <textarea
-    id="ai-requirements"
-    value={aiRequirements}
-    onChange={(e) => setAiRequirements(e.target.value)}
-    placeholder="Paste NCERT competencies, curricular goals, learning outcomes, school instructions, specific teaching activities, assessment requirements or any other directions for AI..."
-    rows={7}
-  />
-
   <div className="resource-editor-note">
     <Lightbulb size={16} />
-    AI will use your instructions as additional guidance.
-    Source-based information and AI suggestions will be distinguished.
+    This downloads the KVS lesson-plan organizer. Use Create Content to generate an AI lesson plan from chapter text.
   </div>
 
   <button

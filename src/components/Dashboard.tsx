@@ -2,16 +2,17 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import GameStudio from "@/components/GameStudio";
 import {
   Activity, ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen,
   Check, CheckCircle2, ChevronDown, Cloud, CloudUpload,
   FileCheck2, FileText, GraduationCap, HardDrive, Layers3,
   Library, ListChecks, Menu, RefreshCw, Search, Settings2, ShieldCheck,
   Sparkles, UploadCloud, X, Zap, AlertCircle, Clock3,
-  BookMarked, Plus, Trash2, ExternalLink,
+  BookMarked, Plus, Trash2, ExternalLink, Save, Gamepad2,
 } from "lucide-react";
 
-type Section = "upload" | "drive" | "instructions" | "resources" | "activity";
+type Section = "hub" | "game-studio" | "upload" | "drive" | "instructions" | "resources" | "activity";
 type ResourceType =
   | "Lesson Plan" | "Worksheet" | "Student Notes" | "Assessment"
   | "Learning Game" | "Mind Map" | "Presentation" | "Teaching Aid";
@@ -34,7 +35,9 @@ type GeneratedDraft = {
   chapter: string;
   content: string;
   createdAt: string;
+  curriculum?: string;
 };
+type HubChapter = { id: string; class_id: string; subject_id: string; lesson_name: string; lesson_number: string | null; curriculum: string | null };
 
 const RESOURCE_TYPES: ResourceType[] = [
   "Lesson Plan", "Worksheet", "Student Notes", "Assessment",
@@ -42,6 +45,8 @@ const RESOURCE_TYPES: ResourceType[] = [
 ];
 
 const NAV: { id: Section; label: string; description: string; icon: typeof UploadCloud }[] = [
+  { id: "hub", label: "Resource Hub", description: "Browse resources by board and chapter", icon: Library },
+  { id: "game-studio", label: "AI Game Studio", description: "Create playable games from chapters", icon: Gamepad2 },
   { id: "upload", label: "PDF Upload", description: "Add and process textbook PDFs", icon: UploadCloud },
   { id: "drive", label: "Google Drive", description: "Automate incoming documents", icon: HardDrive },
   { id: "instructions", label: "Instruction Centre", description: "Reusable AI instructions", icon: BookMarked },
@@ -50,6 +55,8 @@ const NAV: { id: Section; label: string; description: string; icon: typeof Uploa
 ];
 
 const SECTION_META: Record<Section, { title: string; subtitle: string; icon: typeof UploadCloud }> = {
+  hub: { title: "Resource Hub", subtitle: "Browse your saved resources by board, class, subject, chapter and activity.", icon: Library },
+  "game-studio": { title: "AI Game Studio", subtitle: "Analyze textbook chapters and create reviewed 2D or 3D learning games.", icon: Gamepad2 },
   upload: {
     title: "PDF Upload",
     subtitle: "Bring a textbook or chapter PDF into your resource-production workflow.",
@@ -82,6 +89,19 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function boardLabel(value: string | null | undefined) {
+  if (!value) return "Unspecified board";
+  return value === "NCERT" ? "NCERT / CBSE" : value;
+}
+
+function gameHtmlDocument(content: string) {
+  const source = content.trim().replace(/^```(?:html)?\s*/i, "").replace(/\s*```$/, "");
+  if (!/<html[\s>]/i.test(source)) return "";
+  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">`;
+  if (/<head[^>]*>/i.test(source)) return source.replace(/<head[^>]*>/i, (head) => `${head}${policy}`);
+  return source.replace(/<html[^>]*>/i, (html) => `${html}<head>${policy}</head>`);
+}
+
 function AppBadge({ children, tone = "neutral" }: { children: React.ReactNode; tone?: "neutral" | "success" | "warning" | "purple" | "blue" }) {
   return <span className={`es-badge es-badge-${tone}`}>{children}</span>;
 }
@@ -95,7 +115,7 @@ export default function Dashboard() {
   const [chapterId, setChapterId] = useState("");
   const [newSubjectName, setNewSubjectName] = useState("");
   const [addingSubject, setAddingSubject] = useState(false);
-  const [active, setActive] = useState<Section>("upload");
+  const [active, setActive] = useState<Section>("hub");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
@@ -108,8 +128,7 @@ export default function Dashboard() {
   const [language, setLanguage] = useState("English");
   const [duration, setDuration] = useState("40 minutes");
   const [requirements, setRequirements] = useState("");
-  const [selectedTypes, setSelectedTypes] = useState<ResourceType[]>([...RESOURCE_TYPES]);
-  const [draftType, setDraftType] = useState<ResourceType>("Lesson Plan");
+  const [selectedTypes, setSelectedTypes] = useState<ResourceType[]>(["Lesson Plan"]);
   const [generating, setGenerating] = useState(false);
   const [draft, setDraft] = useState<GeneratedDraft | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
@@ -129,6 +148,19 @@ export default function Dashboard() {
   const [driveNextPageToken, setDriveNextPageToken] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<GeneratedDraft[]>([]);
   const [jobs, setJobs] = useState<{ id: string; name: string; status: string; detail: string; time: string }[]>([]);
+  const [hubDrafts, setHubDrafts] = useState<GeneratedDraft[]>([]);
+  const [catalogBoards, setCatalogBoards] = useState<string[]>([]);
+  const [hubChaptersCatalog, setHubChaptersCatalog] = useState<HubChapter[]>([]);
+  const [hubBoard, setHubBoard] = useState("");
+  const [hubGrade, setHubGrade] = useState("");
+  const [hubSubject, setHubSubject] = useState("");
+  const [hubChapter, setHubChapter] = useState("");
+  const [hubType, setHubType] = useState("");
+  const [hubSelected, setHubSelected] = useState<GeneratedDraft | null>(null);
+  const [lessonDetails, setLessonDetails] = useState({ commencement: "", completion: "", students: "", periods: "", section: "" });
+  const [worksheetDetails, setWorksheetDetails] = useState({ headings: "Student name, Roll number, Class, Date", questionCount: "10", difficulty: "Mixed" });
+  const [gameDetails, setGameDetails] = useState({ format: "Interactive classroom game", mechanics: "", duration: "15 minutes" });
+  const [otherActivityDetails, setOtherActivityDetails] = useState({ assessmentCount: "8", assessment: "Mix of recall, application and reasoning", notesFormat: "Clear headings and examples", presentationSlides: "8", presentationStyle: "Clear headings and examples", mindMapBranches: "6", aid: "Low-cost classroom materials" });
 
   const fileInput = useRef<HTMLInputElement>(null);
   const meta = SECTION_META[active];
@@ -159,6 +191,8 @@ export default function Dashboard() {
       }));
       setClasses(classList);
       setSubjects(subjectList);
+      const { data: catalogRows } = await supabase.from("curricula").select("name,board_name").eq("is_active", true);
+      if (alive) setCatalogBoards((catalogRows ?? []).map((row) => row.board_name || row.name).filter(Boolean));
       const initialClass = classList.find((row) => row.name === "Class 5") || classList[0];
       if (initialClass) setGrade((current) => classList.some((row) => row.name === current) ? current : initialClass.name);
       const firstSubject = subjectList.find((row) => row.class_id === initialClass?.id) || subjectList[0];
@@ -284,6 +318,30 @@ useEffect(() => {
   };
 }, [supabase, userId, chapterId, chapter]);
 
+  useEffect(() => {
+    if (!supabase || !userId) return;
+    let alive = true;
+    void Promise.all([
+      supabase.from("chapter_resource_drafts")
+        .select("id,title,resource_type,grade,subject,chapter,content,created_at,chapter_id,curriculum")
+        .eq("owner_id", userId).order("updated_at", { ascending: false }).limit(1000),
+      supabase.from("chapters")
+        .select("id,class_id,subject_id,lesson_name,lesson_number,curriculum")
+        .eq("owner_id", userId).order("lesson_number"),
+    ]).then(([{ data, error: queryError }, { data: chapterRows }]) => {
+        if (!alive) return;
+        if (queryError) { setError(`Unable to load Resource Hub: ${queryError.message}`); return; }
+        setHubChaptersCatalog((chapterRows ?? []) as HubChapter[]);
+        setHubDrafts((data ?? []).map((row) => ({
+          id: row.id, chapterId: row.chapter_id, title: row.title,
+          resourceType: row.resource_type as ResourceType, grade: row.grade,
+          subject: row.subject, chapter: row.chapter, content: row.content,
+          createdAt: row.created_at, curriculum: row.curriculum,
+        })));
+      });
+    return () => { alive = false; };
+  }, [supabase, userId]);
+
 
   const filteredDrafts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -291,6 +349,13 @@ useEffect(() => {
       !q || [item.title, item.resourceType, item.grade, item.subject, item.chapter].some((v) => v.toLowerCase().includes(q))
     );
   }, [drafts, search]);
+
+  const hubBoards = useMemo(() => [...new Set([...catalogBoards, ...hubChaptersCatalog.map((item) => boardLabel(item.curriculum)), ...hubDrafts.map((item) => boardLabel(item.curriculum))])].sort(), [catalogBoards, hubChaptersCatalog, hubDrafts]);
+  const hubGrades = useMemo(() => classes.map((item) => item.name), [classes]);
+  const hubSubjects = useMemo(() => [...new Set(subjects.filter((item) => !hubGrade || classes.find((gradeItem) => gradeItem.name === hubGrade)?.id === item.class_id).map((item) => item.name))].sort(), [subjects, classes, hubGrade]);
+  const hubChapters = useMemo(() => [...new Set(hubChaptersCatalog.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || classes.find((gradeItem) => gradeItem.name === hubGrade)?.id === item.class_id) && (!hubSubject || subjects.find((subjectItem) => subjectItem.name === hubSubject && subjectItem.class_id === item.class_id)?.id === item.subject_id)).map((item) => item.lesson_name))].sort(), [hubChaptersCatalog, hubBoard, hubGrade, hubSubject, classes, subjects]);
+  const hubAvailableTypes = useMemo(() => [...new Set(hubDrafts.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || item.grade === hubGrade) && (!hubSubject || item.subject === hubSubject) && (!hubChapter || item.chapter === hubChapter)).map((item) => item.resourceType))].sort(), [hubDrafts, hubBoard, hubGrade, hubSubject, hubChapter]);
+  const hubActivities = useMemo(() => hubDrafts.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || item.grade === hubGrade) && (!hubSubject || item.subject === hubSubject) && (!hubChapter || item.chapter === hubChapter) && (!hubType || item.resourceType === hubType)), [hubDrafts, hubBoard, hubGrade, hubSubject, hubChapter, hubType]);
 
   function navigate(section: Section) {
     setActive(section);
@@ -381,6 +446,11 @@ useEffect(() => {
     if (!chapter.trim() || !analysis?.extractedText) { setError("Upload and analyse the chapter PDF first."); return; }
     if (!supabase || !userId || !chapterId) { setError("The chapter is not linked to your Supabase workspace. Analyse the PDF again after selecting class and subject."); return; }
     if (!selectedTypes.length) { setError("Select at least one resource type."); return; }
+    if (selectedTypes.includes("Lesson Plan") && lessonDetails.commencement && lessonDetails.completion && lessonDetails.completion < lessonDetails.commencement) { setError("Lesson plan completion date must be on or after the commencement date."); return; }
+    if (selectedTypes.includes("Worksheet") && (!Number.isInteger(Number(worksheetDetails.questionCount)) || Number(worksheetDetails.questionCount) < 1 || Number(worksheetDetails.questionCount) > 100 || !worksheetDetails.headings.trim())) { setError("Enter worksheet headings and a question count from 1 to 100."); return; }
+    if (selectedTypes.includes("Assessment") && (!Number.isInteger(Number(otherActivityDetails.assessmentCount)) || Number(otherActivityDetails.assessmentCount) < 1 || Number(otherActivityDetails.assessmentCount) > 100)) { setError("Assessment question count must be from 1 to 100."); return; }
+    if (selectedTypes.includes("Presentation") && (!Number.isInteger(Number(otherActivityDetails.presentationSlides)) || Number(otherActivityDetails.presentationSlides) < 1 || Number(otherActivityDetails.presentationSlides) > 100)) { setError("Presentation slide count must be from 1 to 100."); return; }
+    if (selectedTypes.includes("Mind Map") && (!Number.isInteger(Number(otherActivityDetails.mindMapBranches)) || Number(otherActivityDetails.mindMapBranches) < 2 || Number(otherActivityDetails.mindMapBranches) > 30)) { setError("Mind map branch count must be from 2 to 30."); return; }
     setGenerating(true); setError("");
     const typesToGenerate = [...selectedTypes];
     for (const type of typesToGenerate) {
@@ -388,14 +458,33 @@ useEffect(() => {
       setJobs((old) => [{ id: jobId, name: `${chapter} · ${type}`, status: "Processing", detail: "Creating persistent generation job", time: new Date().toLocaleString() }, ...old]);
       let persistedJobId = "";
       try {
-        const { data: job, error: jobError } = await supabase.from("generation_jobs").insert({ id: jobId, owner_id: userId, chapter_id: chapterId, resource_type: type, status: "processing", attempts: 1, input_data: { curriculum, grade, subject, chapter, language, duration, requirements } }).select("id").single();
+        const activityRequirements = type === "Lesson Plan"
+          ? `Lesson plan details: date of commencement ${lessonDetails.commencement || "not specified"}; date of completion ${lessonDetails.completion || "not specified"}; students ${lessonDetails.students || "not specified"}; periods ${lessonDetails.periods || duration}; section ${lessonDetails.section || "not specified"}.`
+          : type === "Worksheet"
+            ? `Worksheet details: include these learner information headings: ${worksheetDetails.headings}; create ${worksheetDetails.questionCount} questions; difficulty: ${worksheetDetails.difficulty}.`
+            : type === "Learning Game"
+              ? `Game design details: format ${gameDetails.format}; duration ${gameDetails.duration}; preferred mechanics: ${gameDetails.mechanics || "choose age-appropriate mechanics"}. Make rules, objectives, feedback and accessibility clear.`
+              : type === "Assessment"
+                ? `Assessment details: prepare ${otherActivityDetails.assessmentCount} questions; question mix: ${otherActivityDetails.assessment}; include marks and an answer key.`
+                : type === "Student Notes"
+                  ? `Student notes details: use ${otherActivityDetails.notesFormat}; keep explanations age-appropriate and include a short recap.`
+                  : type === "Presentation"
+                    ? `Presentation details: prepare approximately ${otherActivityDetails.presentationSlides} slides; ${otherActivityDetails.presentationStyle}; include speaker notes and image/diagram suggestions.`
+                    : type === "Mind Map"
+                      ? `Mind map details: organise the concepts in ${otherActivityDetails.mindMapBranches} main branches; show hierarchy and cross-links clearly.`
+                      : type === "Teaching Aid"
+                        ? `Teaching aid details: suggest ${otherActivityDetails.aid}; include materials, preparation, classroom steps and adaptations.`
+                        : "";
+        const completeRequirements = [requirements, activityRequirements].filter(Boolean).join("\n\n");
+        const activityDetails = type === "Lesson Plan" ? lessonDetails : type === "Worksheet" ? worksheetDetails : type === "Learning Game" ? gameDetails : otherActivityDetails;
+        const { data: job, error: jobError } = await supabase.from("generation_jobs").insert({ id: jobId, owner_id: userId, chapter_id: chapterId, resource_type: type, status: "processing", attempts: 1, input_data: { curriculum, grade, subject, chapter, language, duration, requirements: completeRequirements, activityDetails } }).select("id").single();
         if (jobError || !job) throw new Error(jobError?.code === "42501"
           ? "Generation job permissions are missing. Apply supabase/migrations/0011_teacher_resource_access.sql in Supabase, then retry."
           : `Could not create generation job: ${jobError?.message || "No job returned"}`);
         persistedJobId = job.id;
         const { data: chapterInstruction } = await supabase.from("chapter_instructions").select("instructions").eq("owner_id", userId).eq("chapter_id", chapterId).eq("resource_type", type).maybeSingle();
         const { data: defaultInstruction } = await supabase.from("instruction_profiles").select("instructions").eq("owner_id", userId).eq("resource_type", type).eq("is_default", true).maybeSingle();
-        const response = await fetch("/api/ai/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resourceType: type, curriculum, grade, subject, chapter, extractedText: analysis.extractedText, requirements: [chapterInstruction?.instructions, defaultInstruction?.instructions, requirements, "Use the extracted textbook content as the primary source. Do not invent textbook facts. Distinguish suggested activities from facts stated in the source."].filter(Boolean).join("\n\n"), duration, language }) });
+        const response = await fetch("/api/ai/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resourceType: type, curriculum, grade, subject, chapter, extractedText: analysis.extractedText, requirements: [chapterInstruction?.instructions, defaultInstruction?.instructions, completeRequirements, "Use the extracted textbook content as the primary source. Do not invent textbook facts. Distinguish suggested activities from facts stated in the source."].filter(Boolean).join("\n\n"), duration, language }) });
         const data = await response.json();
         if (!response.ok || !data.success || typeof data.content !== "string" || !data.content.trim()) throw new Error(data.error || "The AI service did not return usable content.");
         const title = `${chapter} — ${type}`;
@@ -404,9 +493,10 @@ useEffect(() => {
           ? "Draft permissions are missing. Apply supabase/migrations/0011_teacher_resource_access.sql in Supabase, then retry."
           : `Generated content could not be saved: ${saveError?.message || "No draft returned"}`);
         await supabase.from("generation_jobs").update({ status: "completed", output_data: { draft_id: saved.id, title }, completed_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", persistedJobId).eq("owner_id", userId);
-        const next: GeneratedDraft = { id: saved.id, chapterId, title, resourceType: type, grade, subject, chapter, content: data.content, createdAt: new Date().toISOString() };
+        const next: GeneratedDraft = { id: saved.id, chapterId, title, resourceType: type, grade, subject, chapter, content: data.content, createdAt: new Date().toISOString(), curriculum };
         setDraft(next); setDraftTitle(next.title); setDraftContent(next.content);
         setDrafts((old) => [next, ...old.filter((item) => item.id !== next.id)]);
+        setHubDrafts((old) => [next, ...old.filter((item) => item.id !== next.id)]);
         setJobs((old) => old.map((item) => item.id === jobId ? { ...item, status: "Completed", detail: "Draft saved in Supabase for teacher review" } : item));
       } catch (err) {
         const message = err instanceof Error ? err.message : "Unable to generate the resource.";
@@ -502,7 +592,7 @@ async function saveInstruction() {
 
   async function addDraftToSession() {
     if (!draft || !draftTitle.trim() || !draftContent.trim()) {
-      setError("Add a title and content before adding this draft to the current session.");
+      setError("Add a title and content before saving this draft.");
       return;
     }
     const saved = { ...draft, title: draftTitle.trim(), content: draftContent };
@@ -511,6 +601,7 @@ async function saveInstruction() {
       if (updateError) { setError(`Unable to save draft changes: ${updateError.message}`); return; }
     }
     setDrafts((old) => [saved, ...old.filter((item) => item.id !== saved.id)]);
+    setHubDrafts((old) => [saved, ...old.filter((item) => item.id !== saved.id)]);
     setDraft(saved);
     setError("");
     setActive("resources");
@@ -524,7 +615,51 @@ async function saveInstruction() {
     anchor.href = url;
     anchor.download = `${(draftTitle || "edusphere-resource").replace(/[^\w-]+/g, "_")}.txt`;
     anchor.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function exportHubResource(item: GeneratedDraft, format: "docx" | "pdf") {
+    try {
+      const response = await fetch("/api/artifacts/document", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: item.title, content: item.content, format, curriculum: item.curriculum || "", grade: item.grade, subject: item.subject, chapter: item.chapter, resourceType: item.resourceType }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(result?.error || `Could not create ${format.toUpperCase()} file.`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${item.title.replace(/[^\w-]+/g, "_")}.${format}`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : "Resource export failed.");
+    }
+  }
+
+  function downloadGameHtml(item: GeneratedDraft) {
+    const html = gameHtmlDocument(item.content);
+    if (!html) { setError("This draft does not contain a complete HTML game document yet. Regenerate it with Learning Game selected."); return; }
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${item.title.replace(/[^\w-]+/g, "_")}.html`;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function renderActivityFields(type: ResourceType) {
+    if (type === "Lesson Plan") return <div key={type} className="es-activity-fields es-wide-field"><strong>Lesson plan details</strong><label>Date of commencement<input type="date" value={lessonDetails.commencement} onChange={(e) => setLessonDetails((old) => ({ ...old, commencement: e.target.value }))}/></label><label>Date of completion<input type="date" value={lessonDetails.completion} onChange={(e) => setLessonDetails((old) => ({ ...old, completion: e.target.value }))}/></label><label>Number of students<input type="number" min="1" value={lessonDetails.students} onChange={(e) => setLessonDetails((old) => ({ ...old, students: e.target.value }))} placeholder="e.g. 32"/></label><label>Periods required<input type="number" min="1" value={lessonDetails.periods} onChange={(e) => setLessonDetails((old) => ({ ...old, periods: e.target.value }))} placeholder="e.g. 5"/></label><label>Section<input value={lessonDetails.section} onChange={(e) => setLessonDetails((old) => ({ ...old, section: e.target.value }))} placeholder="e.g. A"/></label></div>;
+    if (type === "Worksheet") return <div key={type} className="es-activity-fields es-wide-field"><strong>Worksheet layout</strong><label>Headings / student details<textarea rows={2} value={worksheetDetails.headings} onChange={(e) => setWorksheetDetails((old) => ({ ...old, headings: e.target.value }))}/></label><label>Number of questions<input type="number" min="1" max="100" value={worksheetDetails.questionCount} onChange={(e) => setWorksheetDetails((old) => ({ ...old, questionCount: e.target.value }))}/></label><label>Difficulty<select value={worksheetDetails.difficulty} onChange={(e) => setWorksheetDetails((old) => ({ ...old, difficulty: e.target.value }))}><option>Mixed</option><option>Foundational</option><option>Moderate</option><option>Challenge</option></select></label></div>;
+    if (type === "Learning Game") return <div key={type} className="es-activity-fields es-wide-field"><strong>Learning game design</strong><label>Game format<select value={gameDetails.format} onChange={(e) => setGameDetails((old) => ({ ...old, format: e.target.value }))}><option>Interactive classroom game</option><option>Printable group game</option><option>Digital 2D game concept</option><option>3D interactive learning scene</option></select></label><label>Game duration<input value={gameDetails.duration} onChange={(e) => setGameDetails((old) => ({ ...old, duration: e.target.value }))}/></label><label>Preferred game mechanics<textarea rows={2} value={gameDetails.mechanics} onChange={(e) => setGameDetails((old) => ({ ...old, mechanics: e.target.value }))} placeholder="For example: team challenge, matching, timed quiz, exploration"/></label></div>;
+    if (type === "Assessment") return <div key={type} className="es-activity-fields es-wide-field"><strong>Assessment settings</strong><label>Number of questions<input type="number" min="1" max="100" value={otherActivityDetails.assessmentCount} onChange={(e) => setOtherActivityDetails((old) => ({ ...old, assessmentCount: e.target.value }))}/></label><label>Question mix<textarea rows={2} value={otherActivityDetails.assessment} onChange={(e) => setOtherActivityDetails((old) => ({ ...old, assessment: e.target.value }))}/></label></div>;
+    if (type === "Student Notes") return <div key={type} className="es-activity-fields es-wide-field"><strong>Student notes settings</strong><label>Format<textarea rows={2} value={otherActivityDetails.notesFormat} onChange={(e) => setOtherActivityDetails((old) => ({ ...old, notesFormat: e.target.value }))}/></label></div>;
+    if (type === "Presentation") return <div key={type} className="es-activity-fields es-wide-field"><strong>Presentation settings</strong><label>Approximate slide count<input type="number" min="1" max="100" value={otherActivityDetails.presentationSlides} onChange={(e) => setOtherActivityDetails((old) => ({ ...old, presentationSlides: e.target.value }))}/></label><label>Presentation style<input value={otherActivityDetails.presentationStyle} onChange={(e) => setOtherActivityDetails((old) => ({ ...old, presentationStyle: e.target.value }))}/></label></div>;
+    if (type === "Mind Map") return <div key={type} className="es-activity-fields es-wide-field"><strong>Mind map settings</strong><label>Number of main branches<input type="number" min="2" max="30" value={otherActivityDetails.mindMapBranches} onChange={(e) => setOtherActivityDetails((old) => ({ ...old, mindMapBranches: e.target.value }))}/></label></div>;
+    return <div key={type} className="es-activity-fields es-wide-field"><strong>Teaching aid settings</strong><label>Materials or constraints<textarea rows={2} value={otherActivityDetails.aid} onChange={(e) => setOtherActivityDetails((old) => ({ ...old, aid: e.target.value }))}/></label></div>;
   }
 
   return (
@@ -591,6 +726,28 @@ async function saveInstruction() {
 
           {error && <div className="es-alert es-alert-error"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={16} /></button></div>}
 
+          {active === "hub" && (
+            <section className="es-page-stack">
+              <div className="es-welcome-banner"><div className="es-welcome-copy"><AppBadge tone="purple">YOUR RESOURCE LIBRARY</AppBadge><h2>Find a resource. <span>Open and take it to class.</span></h2><p>Browse saved resources through your board, class, subject, chapter and activity. Your drafts stay private to your account.</p></div><div className="es-banner-art" aria-hidden="true"><div className="es-art-orbit es-art-orbit-one"/><div className="es-art-orbit es-art-orbit-two"/><div className="es-art-core"><Library size={38}/></div><div className="es-art-float es-art-float-one"><BookOpen size={19}/></div><div className="es-art-float es-art-float-two"><FileText size={19}/></div><div className="es-art-float es-art-float-three"><GraduationCap size={20}/></div></div></div>
+              <section className="es-panel"><div className="es-panel-heading"><div><div className="es-eyebrow">BROWSE FOLDERS</div><h2>Choose your curriculum path</h2><p>Folder choices are based on the saved resources available in your library.</p></div><AppBadge tone="blue">{hubDrafts.length} resources</AppBadge></div>
+                <div className="es-generation-controls">
+                  <label>Board<select value={hubBoard} onChange={(e) => { setHubBoard(e.target.value); setHubGrade(""); setHubSubject(""); setHubChapter(""); setHubType(""); setHubSelected(null); }}><option value="">All boards</option>{hubBoards.map((board) => <option key={board}>{board}</option>)}</select></label>
+                  <label>Class<select value={hubGrade} onChange={(e) => { setHubGrade(e.target.value); setHubSubject(""); setHubChapter(""); setHubType(""); setHubSelected(null); }}><option value="">All classes</option>{hubGrades.map((value) => <option key={value}>{value}</option>)}</select></label>
+                  <label>Subject<select value={hubSubject} onChange={(e) => { setHubSubject(e.target.value); setHubChapter(""); setHubType(""); setHubSelected(null); }}><option value="">All subjects</option>{hubSubjects.map((value) => <option key={value}>{value}</option>)}</select></label>
+                  <label>Chapter<select value={hubChapter} onChange={(e) => { setHubChapter(e.target.value); setHubType(""); setHubSelected(null); }}><option value="">All chapters</option>{hubChapters.map((value) => <option key={value}>{value}</option>)}</select></label>
+                  <label>Activity<select value={hubType} onChange={(e) => { setHubType(e.target.value); setHubSelected(null); }}><option value="">All activities</option>{hubAvailableTypes.map((value) => <option key={value}>{value}</option>)}</select></label>
+                </div>
+                <div className="es-resource-type-grid" style={{ marginTop: 20 }}>
+                  {hubActivities.map((item) => <button key={item.id} className={`es-resource-type ${hubSelected?.id === item.id ? "is-selected" : ""}`} onClick={() => setHubSelected(item)}><span className="es-resource-type-icon"><FileText size={19}/></span><span><strong>{item.title}</strong><small>{item.resourceType} · {item.grade} · {item.subject} · {item.chapter}</small></span><span className="es-check"><ArrowRight size={14}/></span></button>)}
+                  {!hubActivities.length && <p className="es-muted">{hubDrafts.length ? "No resources match this folder path yet. Create one in PDF Upload." : "Your library is empty. Upload and analyse a chapter PDF, then create your first activity."}</p>}
+                </div>
+              </section>
+              {hubSelected && <section className="es-panel"><div className="es-panel-heading"><div><AppBadge tone="success">{hubSelected.resourceType}</AppBadge><h2>{hubSelected.title}</h2><p>{boardLabel(hubSelected.curriculum)} · {hubSelected.grade} · {hubSelected.subject} · {hubSelected.chapter}</p></div><div className="es-export-actions">{hubSelected.resourceType === "Learning Game" && <button className="es-secondary-button" onClick={() => downloadGameHtml(hubSelected)}><ArrowDownToLine size={15}/> Game HTML</button>}<button className="es-secondary-button" onClick={() => void exportHubResource(hubSelected, "docx")}><ArrowDownToLine size={15}/> Word</button><button className="es-secondary-button" onClick={() => void exportHubResource(hubSelected, "pdf")}><ArrowDownToLine size={15}/> PDF</button></div></div>{hubSelected.resourceType === "Learning Game" && gameHtmlDocument(hubSelected.content) ? <><iframe className="es-game-preview" title={`${hubSelected.title} playable preview`} sandbox="allow-scripts" srcDoc={gameHtmlDocument(hubSelected.content)}/><details className="es-game-source"><summary>View generated game code</summary><pre className="es-resource-preview">{hubSelected.content}</pre></details></> : <pre className="es-resource-preview">{hubSelected.content}</pre>}</section>}
+            </section>
+          )}
+
+          {active === "game-studio" && <GameStudio />}
+
           {active === "upload" && (
             <section className="es-page-stack">
               <div className="es-welcome-banner">
@@ -656,7 +813,6 @@ async function saveInstruction() {
                   })}
                 </div>
                 <div className="es-generation-controls">
-                  <label>Generate preview for<select value={draftType} onChange={(e) => setDraftType(e.target.value as ResourceType)}>{selectedTypes.map((type) => <option key={type}>{type}</option>)}</select></label>
                   <label>Class<select value={grade} onChange={(e) => { setGrade(e.target.value); const cls = classes.find((x) => x.name === e.target.value); const first = subjects.find((x) => x.class_id === cls?.id); setSubject(first?.name || ""); setChapterId(""); setChapter(""); setAnalysis(null); }}>{classes.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
                   <label>Subject<select value={subject} onChange={(e) => { setSubject(e.target.value); setChapterId(""); setChapter(""); setAnalysis(null); }}><option value="">Select subject</option>{subjects.filter((item) => item.class_id === selectedClass?.id).map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
                   {!subjects.some((item) => item.class_id === selectedClass?.id) && <div className="es-wide-field"><label> No subjects found for this class — add one<input value={newSubjectName} onChange={(e) => setNewSubjectName(e.target.value)} placeholder="e.g. Mathematics" maxLength={120} /></label><button className="es-secondary-button" onClick={() => void addSubject()} disabled={addingSubject || !newSubjectName.trim()}>{addingSubject ? <><RefreshCw size={15} className="es-spin"/> Adding...</> : <><Plus size={15}/> Add subject (admin)</>}</button></div>}
@@ -665,6 +821,7 @@ async function saveInstruction() {
                   <label>Chapter / topic<input value={chapter} onChange={(e) => { setChapter(e.target.value); if (e.target.value !== chapterOptions.find((item) => item.id === chapterId)?.lesson_name) setChapterId(""); setAnalysis(null); }} placeholder="Enter chapter name" /></label>
                   <label>Duration<input value={duration} onChange={(e) => setDuration(e.target.value)} placeholder="40 minutes" /></label>
                   <label>Output language<select value={language} onChange={(e) => setLanguage(e.target.value)}><option>English</option><option>Hindi</option><option>Telugu</option></select></label>
+                  {selectedTypes.map((type) => renderActivityFields(type))}
                   <label className="es-wide-field">Additional instructions<textarea rows={3} value={requirements} onChange={(e) => setRequirements(e.target.value)} placeholder="Mention competencies, learning outcomes, NCF/NEP alignment, number of questions, activities or format requirements..." /></label>
                 </div>
                 <div className="es-generate-row"><p><ShieldCheck size={15} /> Generated content is a draft and must be reviewed by a teacher.</p><button className="es-primary-button" onClick={generateResource} disabled={!analysis || selectedTypes.length === 0 || generating}>{generating ? <><RefreshCw size={16} className="es-spin" /> Generating...</> : <><Sparkles size={16} /> Generate {selectedTypes.length} selected resources <ArrowRight size={16} /></>}</button></div>
@@ -672,10 +829,10 @@ async function saveInstruction() {
 
               {draft && (
                 <section className="es-panel es-draft-panel">
-                  <div className="es-panel-heading"><div><AppBadge tone="purple">AI GENERATED DRAFT</AppBadge><h2>Review before adding to library</h2><p>Edit the title and content below. This draft is currently held in this browser session.</p></div><button className="es-secondary-button" onClick={downloadDraft}><ArrowDownToLine size={15} /> Download TXT</button></div>
+                  <div className="es-panel-heading"><div><AppBadge tone="purple">AI GENERATED DRAFT</AppBadge><h2>Review your saved draft</h2><p>This draft is already saved to its chapter in Supabase. Edit and save changes when ready.</p></div><button className="es-secondary-button" onClick={downloadDraft}><ArrowDownToLine size={15} /> Download TXT</button></div>
                   <label className="es-field-label">Resource title<input value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} /></label>
                   <label className="es-field-label">Editable content<textarea className="es-draft-editor" value={draftContent} onChange={(e) => setDraftContent(e.target.value)} rows={18} /></label>
-                  <div className="es-generate-row"><span className="es-footnote">Drafts are persisted in chapter_resource_drafts and remain unpublished for teacher review.</span><button className="es-primary-button" onClick={addDraftToSession}><Plus size={16} /> Add to session library</button></div>
+                  <div className="es-generate-row"><span className="es-footnote">Drafts remain unpublished and private to your account until you review them.</span><button className="es-primary-button" onClick={addDraftToSession}><Save size={16} /> Save draft changes</button></div>
                 </section>
               )}
             </section>
