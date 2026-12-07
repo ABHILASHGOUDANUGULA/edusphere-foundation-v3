@@ -1,7 +1,7 @@
 # Google Drive setup for EDUSPHERE
 
-## 1. Apply database migration
-Apply `supabase/migrations/0005_google_drive_integration.sql` after the existing migrations 0001-0004.
+## 1. Apply database migrations
+Apply all migrations in numeric order, including `supabase/migrations/0013_drive_chapter_catalog.sql`. The Drive workflow depends on the earlier chapter, resource-draft, generation-job, and Google Drive migrations as well as migration 0013.
 
 ## 2. Configure Google Cloud
 - Create/select a Google Cloud project.
@@ -28,19 +28,20 @@ Generate a separate state secret:
 ```
 Never expose these variables to browser code or commit `.env.local`.
 
-## 4. Connect and import
+## 4. Scan and generate chapter resources
 - Start `npm.cmd run dev`.
 - Sign in to EDUSPHERE.
-- Open Google Drive Automation.
-- Save the source folder ID or URL.
-- Click Connect Google account and consent.
-- Return to EDUSPHERE and click Sync folder now.
+- Apply `supabase/migrations/0013_drive_chapter_catalog.sql` after the existing migrations.
+- Open Google Drive Automation and paste the board folder link (for example, the NCERT root folder).
+- Click Connect Google account and consent, then return to the Drive page and scan the folder.
+- Review the discovered class, subject and chapter PDF counts. Tick the entire board, classes, subjects or individual chapters.
+- Confirm each chapter's board/class/subject/lesson mapping, choose resource types, then start generation.
 
-The connector imports up to 20 PDF files per manual sync into the private `source-pdfs` bucket. It records duplicates and failures in `drive_sync_files`.
+The scan walks nested Drive folders (up to 10 levels and 5,000 items) and records PDF paths in `drive_sync_files`. Selected PDFs are imported one at a time to the private `source-pdfs` bucket, extracted with the existing text/OCR pipeline, linked to their chapter and used to generate saved chapter drafts. Presentations also produce a private PowerPoint file linked to that chapter.
 
-## 5. Current scope
-This is source-folder read/import functionality. It does not yet perform scheduled polling, webhook notifications, automatic chapter splitting, automatic AI generation, or writing resources to a Drive output folder. The OAuth scope is read-only by design.
+Generation runs in the open browser session so teachers can see per-chapter progress and partial failures. Each resource has its own persisted generation job; retry failed chapters or resources by rescanning and selecting them again. The connector does not write generated files back to Google Drive because the OAuth scope is read-only.
 
-## Final workflow database migration
+## 5. Local PDF uploads
+The PDF Upload page asks for board, class, subject and lesson/chapter before extraction. The extracted text and source PDF are saved under that chapter. Select the resource types to generate; Presentation drafts receive an additional PowerPoint download and chapter attachment.
 
-After applying migrations `0001` through `0006`, apply `supabase/migrations/0007_pdf_pipeline_and_publication.sql` in the Supabase SQL Editor. Open the SQL file in VS Code, copy its contents (not its file path), paste into SQL Editor, and run. This adds durable tables for PDF analysis/review, resource publication/version state, and Drive monitoring preferences. It does not itself run a scheduled worker or implement the complete UI; see `RELEASE_SCOPE_AND_VERIFICATION.md`.
+For an existing database, compare its migration history with the numbered files in `supabase/migrations` and apply every unapplied migration in order. The application cannot create or apply these schema changes automatically.

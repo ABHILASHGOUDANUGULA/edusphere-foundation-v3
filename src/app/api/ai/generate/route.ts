@@ -2,12 +2,21 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { requestChatCompletion, AIProviderError } from '@/lib/ai/provider-router';
+import { buildChapterContext } from '@/lib/ai/chapter-context';
+import { interactiveWorksheetSchema } from '@/lib/ai/interactive-worksheet';
+import { requestStructuredAI } from '@/lib/game-factory/ai';
+import { mcqSetSchema, printableWorksheetSchema, studentNotesSchema } from '@/lib/ai/resource-schemas';
+import { formatMCQSet, formatPrintableWorksheet, formatStudentNotes } from '@/lib/ai/resource-formatters';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 const RESOURCE_TYPES = [
   'Lesson Plan', 'Worksheet', 'Student Notes', 'Assessment',
   'Learning Game', 'Mind Map', 'Presentation', 'Teaching Aid',
+  'Interactive Worksheet',
+  'MCQ',
   'Lesson Plans', 'Worksheets', 'Teaching Learning Materials',
   'Assignments', 'Student Notes', 'Question Bank', 'Learning Games',
   'Activities', 'Projects', 'Presentations', 'Assessments',
@@ -33,17 +42,6 @@ export async function POST(request: NextRequest) {
     if (authError || !user) {
       return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     }
-    const apiKey = process.env.FREELLMAPI_API_KEY;
-    const baseUrl = process.env.FREELLMAPI_BASE_URL;
-    const model = process.env.FREELLMAPI_MODEL || 'auto';
-
-    if (!apiKey || !baseUrl) {
-      return NextResponse.json(
-        { error: 'FreeLLMAPI configuration missing. Check .env.local.' },
-        { status: 500 }
-      );
-    }
-
     let body: unknown;
     try {
       body = await request.json();
@@ -72,17 +70,18 @@ Requirements:
 - Use headings, tables and numbered lists where appropriate.
 - Produce a complete first draft for teacher review.
 ${resourceType === 'Lesson Plan' ? '- Include observable learning objectives and success criteria, prior-knowledge activation, timed teacher/student steps, materials, formative checks, differentiated supports, closure and a brief reflection/check-for-understanding.' : ''}
-${resourceType === 'Worksheet' ? '- Scaffold from accessible practice to transfer/challenge, vary question formats where suitable, leave learner response space, and include a separate answer key with brief reasoning.' : ''}
+${resourceType === 'Worksheet' ? '- Create a printable chapter worksheet. Choose suitable sections from MCQs, fill blanks, matching, true/false, short/long answers, application, competency and HOTS. Do not force unsuitable formats. Include clear learner response space and a separate answer key with brief reasoning.' : ''}
 ${resourceType === 'Assessment' ? '- Map items to objectives, balance recall/application/reasoning, show marks and directions, include an answer key or rubric, and add a short interpretation guide for next teaching steps.' : ''}
-${resourceType === 'Student Notes' ? '- Use short sections, plain-language explanations, key vocabulary, worked examples where useful, retrieval questions and a concise recap.' : ''}
+${resourceType === 'Student Notes' ? '- Create attractive, readable chapter notes: age-appropriate introduction and objectives, key concepts and definitions, detailed explanations, examples/solved examples where supported, useful questions and answers, suitable practice formats, quick revision and answer key. Adapt section choice to the actual subject and source. Use clear headings, definition/formula callouts, concise tables and diagram descriptions; do not invent unsupported facts.' : ''}
 ${resourceType === 'Mind Map' ? '- Present a clear central idea, hierarchical branches, concise node labels, meaningful cross-links and a plain-text accessible outline.' : ''}
-${resourceType === 'Presentation' ? '- Structure each slide around one main idea, include concise on-slide text, teacher speaker notes, checks for understanding and descriptions of suggested visuals.' : ''}
+${resourceType === 'Presentation' ? '- Structure each slide around one main idea. Start every slide with a heading exactly like "## Slide 1: Title", increment the number, use concise on-slide bullets, include teacher speaker notes beginning "Speaker notes:", checks for understanding and descriptions of suggested visuals.' : ''}
 ${resourceType === 'Teaching Aid' ? '- Include a materials list, preparation, teacher steps, student interaction, low-cost alternatives, safety/accessibility adaptations and a way to check learning.' : ''}
 ${resourceType === 'Learning Game' ? '- For a Learning Game, follow the requested machine-readable game artifact format exactly; do not wrap the HTML document in Markdown.' : ''}
+${resourceType === 'Interactive Worksheet' ? '- Return a structured JSON activity specification only. Do not return HTML, JavaScript, or Markdown.' : ''}
 `;
 
     const safeExtractedText = typeof extractedText === "string"
-      ? extractedText.slice(0, 120000)
+      ? buildChapterContext(extractedText, `${resourceType} ${chapter} ${subject} ${requirements || ""}`, 28_000)
       : "";
 
     const userPrompt = `
@@ -110,65 +109,56 @@ ${typeof requirements === 'string' && requirements.includes('3D interactive lear
 - Do not call external APIs, collect personal information, use cookies, or load remote images. Do not include trackers.` : ''}
 `;
 
-    const endpoint =
-      `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
-
-    let response: Response;
     try {
-      response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
+      if (["Student Notes", "Worksheet", "MCQ", "Question Bank"].includes(resourceType)) {
+        if (safeExtractedText.length < 100) {
+          return NextResponse.json({ error: `${resourceType} generation needs readable chapter source text to avoid unsupported facts.` }, { status: 422 });
+        }
+        const input = JSON.stringify({ curriculum, grade, subject, chapter, language: language || "English", teacherRequirements: requirements || "", source: safeExtractedText });
+        if (resourceType === "Student Notes") {
+          const notes = await requestStructuredAI("Write age-appropriate student notes grounded in the supplied source only. Include key concepts, definitions, objectives, worked examples when suitable, review questions and answers, varied practice with answer key, and quick revision. Omit unsuitable examples and activities; never invent unsupported facts. Return strict JSON only.", input, studentNotesSchema,
+            '{"title":"...","introduction":"...","learningObjectives":["..."],"concepts":[{"heading":"...","explanation":"...","definition":"optional","sourceReference":"page 1"}],"workedExamples":[{"question":"...","solutionSteps":["..."],"answer":"..."}],"reviewQuestions":[{"question":"...","answer":"...","kind":"short|long|competency|higher-order"}],"practice":[{"prompt":"...","kind":"multiple-choice|fill-in|true-false|matching|short-answer|application|competency|higher-order","options":[],"answer":"...","reasoning":"optional"}],"quickRevision":["..."]}');
+          return NextResponse.json({ success: true, content: formatStudentNotes(notes), format: "structured-student-notes" });
+        }
+        if (resourceType === "MCQ" || resourceType === "Question Bank") {
+          const set = await requestStructuredAI("Create a varied, age-appropriate multiple-choice set grounded in the supplied chapter source. Test recall, understanding, application and reasoning when appropriate. Every answer and explanation must be supported by the source. Return strict JSON only.", input, mcqSetSchema,
+            '{"title":"...","instructions":"...","questions":[{"prompt":"...","options":["...","..."],"answerIndex":0,"explanation":"...","difficulty":"recall|understanding|application|reasoning"}]} (Create 5-30 questions.)');
+          return NextResponse.json({ success: true, content: formatMCQSet(set), format: "structured-mcq-set" });
+        }
+        const worksheet = await requestStructuredAI("Create a printable learner worksheet grounded in the source. Use a suitable mixture of question formats: multiple-choice, fill-in, true/false, matching, short/long answer, application, competency and higher-order reasoning. Do not force formats unsuitable for this age or chapter. Include a teacher answer key for every numbered question. Return strict JSON only.", input, printableWorksheetSchema,
+          '{"title":"...","instructions":"...","questions":[{"kind":"multiple-choice","prompt":"...","options":["...","..."],"answerIndex":0,"explanation":"..."},{"kind":"fill-in","prompt":"...","answer":"...","acceptedAnswers":[]},{"kind":"true-false","prompt":"...","answer":true,"explanation":"..."},{"kind":"matching","prompt":"...","pairs":[{"left":"...","right":"..."},{"left":"...","right":"..."},{"left":"...","right":"..."}]},{"kind":"short-answer","prompt":"...","answerGuide":"...","marks":2}],"answerKey":[{"questionNumber":1,"answer":"..."}]}');
+        return NextResponse.json({ success: true, content: formatPrintableWorksheet(worksheet), format: "printable-worksheet" });
+      }
+      if (resourceType === 'Interactive Worksheet') {
+        const worksheet = await requestStructuredAI(
+          "Create an age-appropriate digital worksheet using only the supplied chapter facts. Activities must have one unambiguous answer or exact matching/order key. Mix at least two interaction types when suitable. Return JSON only.",
+          JSON.stringify({ resourceType, curriculum, grade, subject, chapter, requirements, source: safeExtractedText }),
+          interactiveWorksheetSchema,
+          '{"title":"...","instructions":"...","activities":[{"id":"unique-id","type":"choice|fill|matching|ordering","prompt":"...","options":["...","..."],"answerIndex":0,"explanation":"...","hint":"optional"}]} (Use type-specific fields: fill needs answer and acceptedAnswers; matching needs pairs:[{left,right}]; ordering needs items and answerOrder as a permutation of item indexes. Include 4-12 activities.)',
+        );
+        return NextResponse.json({ success: true, content: JSON.stringify(worksheet), format: 'interactive-worksheet' });
+      }
+      const result = await requestChatCompletion({
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
         ],
         temperature: 0.7,
-      }),
-        signal: AbortSignal.timeout(300000),
+        maxTokens: 8_000,
       });
+      return NextResponse.json({ success: true, content: result.content, provider: result.provider, model: result.model });
     } catch (error) {
-      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-      return NextResponse.json({ error: timedOut ? 'AI request timed out.' : 'Cannot connect to the configured AI service.' }, { status: 502 });
+      if (error instanceof AIProviderError) {
+        console.warn('Resource generation failed', { provider: error.provider, model: error.model, category: error.category, status: error.status });
+        return NextResponse.json({ error: error.message, category: error.category }, { status: error.category === 'authentication_error' ? 503 : 502 });
+      }
+      const message = error instanceof Error ? error.message : 'AI generation failed.';
+      const configured = message.includes('not configured') || message.includes('No configured AI model') || message.includes('No compatible AI provider');
+      return NextResponse.json({ error: message }, { status: configured ? 503 : 502 });
     }
-
-    const data = await response.json().catch(() => null);
-
-    if (!response.ok) {
-      console.error('FreeLLMAPI response:', response.status, data);
-
-      return NextResponse.json(
-        {
-          error:
-            data?.error?.message ||
-            data?.message ||
-            `FreeLLMAPI error: HTTP ${response.status}`,
-        },
-        { status: 502 }
-      );
-    }
-
-    const content = data?.choices?.[0]?.message?.content;
-
-    if (typeof content !== 'string' || !content.trim()) {
-      return NextResponse.json(
-        { error: 'AI returned an empty response.' },
-        { status: 502 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      content,
-      model: data?.model || model,
-    });
 
   } catch (error) {
-    console.error('EDUSPHERE AI error:', error);
+    console.error('EDUSPHERE AI request failed:', error instanceof Error ? error.message : 'unknown error');
 
     return NextResponse.json(
       {

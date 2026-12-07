@@ -1,6 +1,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
   AlignmentType,
   BorderStyle,
@@ -53,6 +54,25 @@ type LessonPlanInput = {
   remedialPeriods?: string;
   remedialConcepts?: string;
 };
+
+const conceptInputSchema = z.object({
+  name: z.string().max(240).optional(), source: z.enum(['Self', 'Resource Pool', '']).optional(),
+  content: z.string().max(4_000).optional(), outcomes: z.string().max(2_000).optional(),
+  strategies: z.string().max(2_000).optional(), skillsValues: z.string().max(2_000).optional(),
+  integration: z.string().max(2_000).optional(), assessment: z.string().max(2_000).optional(),
+  resources: z.string().max(2_000).optional(), extension: z.string().max(2_000).optional(),
+  competencyQuestions: z.string().max(2_000).optional(), homework: z.string().max(2_000).optional(),
+});
+const lessonPlanInputSchema = z.object({
+  schoolName: z.string().max(240).optional(), date: z.string().max(40).optional(),
+  classSection: z.string().max(120).optional(), subject: z.string().max(160).optional(), lesson: z.string().max(300).optional(),
+  periodsRequired: z.string().max(80).optional(), commencementDate: z.string().max(80).optional(),
+  estimatedFrom: z.string().max(80).optional(), estimatedTo: z.string().max(80).optional(),
+  completionDate: z.string().max(80).optional(), enrolledStudents: z.string().max(80).optional(),
+  developer: z.string().max(240).optional(), concepts: z.array(conceptInputSchema).max(12).optional(),
+  reflections: z.array(z.string().max(2_000)).max(12).optional(),
+  remedialPeriods: z.string().max(80).optional(), remedialConcepts: z.string().max(2_000).optional(),
+});
 
 const PAGE1_WIDTH = 10606;
 const PAGE2_WIDTH = 12800;
@@ -523,7 +543,12 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const input = (await request.json()) as LessonPlanInput;
+    const parsed = lessonPlanInputSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      const details = parsed.error.issues.slice(0, 8).map((issue) => `${issue.path.join('.') || 'request'}: ${issue.message}`);
+      return NextResponse.json({ error: 'Invalid KVS lesson plan fields.', details }, { status: 400 });
+    }
+    const input = parsed.data as LessonPlanInput;
     const concepts = getConcepts(input);
 
     if (concepts.length > 12) {

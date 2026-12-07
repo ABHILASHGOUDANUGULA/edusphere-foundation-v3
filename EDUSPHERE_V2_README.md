@@ -151,9 +151,10 @@ This update adds a real, user-authorized Google Drive connection and a manual, i
 ### New capabilities
 - `/api/drive/connect` starts OAuth for the signed-in EDUSPHERE user.
 - `/api/drive/callback` validates signed, expiring state bound to the current Supabase user, exchanges the authorization code and stores the refresh token encrypted with AES-256-GCM.
-- `/api/drive/sync` refreshes the Google access token, scans the configured folder for PDFs, downloads up to 20 PDFs per run, verifies the PDF signature and 20 MB limit, and imports them into the private `source-pdfs` bucket.
-- `drive_sync_files` tracks discovered/imported/failed files and prevents duplicate imports by `(owner_id, drive_file_id)`.
-- The Dashboard displays connection status, a manual sync control and the imported PDF inbox.
+- `/api/drive/catalog` recursively inspects the configured Drive folder and saves class/subject/chapter PDF paths; `/api/drive/import` imports selected PDFs after validating ownership, PDF signature and the 20 MB limit.
+- `drive_sync_files` tracks discovered/imported/processed/failed files, folder paths, chapter links and duplicate imports by `(owner_id, drive_file_id)`.
+- The Dashboard presents nested class/subject/chapter selection, per-chapter mapping confirmation and chapter-wide resource generation.
+- Generated presentations are exported as `.pptx` files and saved as private artifacts attached to their chapter.
 
 ### Required setup
 1. Apply `supabase/migrations/0005_google_drive_integration.sql` after 0001-0004.
@@ -165,7 +166,7 @@ This update adds a real, user-authorized Google Drive connection and a manual, i
 
 ### Google scope and current boundaries
 The connector requests `drive.readonly` and `openid email`. It can read and import PDFs from the selected source folder. It does not write generated files back to the output folder because the granted scope is read-only. The UI must not describe this as full bidirectional synchronization.
-The current sync is user-triggered (manual polling). It is not a webhook, continuous watcher, scheduled background worker, chapter splitter or automatic AI-generation pipeline. Imported PDFs appear in the Drive PDF inbox and are ready for the next teacher-controlled processing step. This is deliberate: silently guessing class/subject/chapter from a PDF can create incorrect academic records.
+The Drive catalog and generation batch are teacher-triggered. Scanned folder names suggest the class, subject and chapter, but each mapping is displayed for confirmation before processing. Selected files are extracted, saved to their chapter and used to generate the checked resource types. The batch does not run as a scheduled worker and does not write outputs back to Google Drive; the OAuth permission remains read-only.
 Google may require OAuth consent-screen verification for production use of Drive scopes. Use a Google Cloud project you control and review Google's current requirements before publishing.
 
 ### Security
