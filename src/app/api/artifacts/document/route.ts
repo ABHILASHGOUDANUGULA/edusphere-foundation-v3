@@ -2,6 +2,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 import { NextRequest, NextResponse } from 'next/server';
 import PDFDocument from 'pdfkit';
+import path from 'node:path';
 import {
   Document,
   HeadingLevel,
@@ -43,6 +44,34 @@ function safeFilename(value: string) {
     .trim()
     .replace(/\s+/g, '-')
     .slice(0, 80) || 'edusphere-resource';
+}
+
+function unicodeFontRuns(value: string) {
+  const runs: { text: string; options: { font: string } }[] = [];
+  for (const character of value) {
+    const font = /[\u0900-\u097f]/u.test(character) ? 'NotoSansDevanagari'
+      : /[\u0c00-\u0c7f]/u.test(character) ? 'NotoSansTelugu'
+        : 'NotoSans';
+    const previous = runs[runs.length - 1];
+    if (previous?.options.font === font) previous.text += character;
+    else runs.push({ text: character, options: { font } });
+  }
+  return runs;
+}
+
+function writeUnicodePdfText(
+  pdf: InstanceType<typeof PDFDocument>,
+  value: string,
+  options: { align?: 'left' | 'center' | 'right' | 'justify'; indent?: number; paragraphGap?: number } = {},
+) {
+  const runs = unicodeFontRuns(value);
+  runs.forEach((run, index) => {
+    pdf.font(run.options.font).text(run.text, {
+      ...(index === 0 ? options : {}),
+      continued: index < runs.length - 1,
+    });
+  });
+  return pdf;
 }
 
 function makeWordParagraphs(content: string): (Paragraph | Table)[] {
@@ -197,6 +226,13 @@ async function createWordDocument(input: DocumentRequest) {
     creator: 'EDUSPHERE',
     title: input.title,
     description: 'Educational resource generated with EDUSPHERE',
+    styles: {
+      default: {
+        document: {
+          run: { font: { ascii: 'Noto Sans', hAnsi: 'Noto Sans', cs: 'Noto Sans Devanagari', eastAsia: 'Noto Sans Telugu' } },
+        },
+      },
+    },
     sections: [
       {
         properties: {
@@ -297,6 +333,9 @@ async function createPdfDocument(input: DocumentRequest) {
         Subject: 'Educational Resource',
       },
     });
+    pdf.registerFont('NotoSans', path.join(process.cwd(), 'public', 'fonts', 'NotoSans.ttf'));
+    pdf.registerFont('NotoSansDevanagari', path.join(process.cwd(), 'public', 'fonts', 'NotoSansDevanagari.ttf'));
+    pdf.registerFont('NotoSansTelugu', path.join(process.cwd(), 'public', 'fonts', 'NotoSansTelugu.ttf'));
 
     const chunks: Buffer[] = [];
 
@@ -304,16 +343,13 @@ async function createPdfDocument(input: DocumentRequest) {
     pdf.on('end', () => resolve(Buffer.concat(chunks)));
     pdf.on('error', reject);
 
-    pdf.fillColor('#344B91')
-      .font('Helvetica-Bold')
-      .fontSize(12)
-      .text('EDUSPHERE', { align: 'center' });
+    pdf.fillColor('#344B91').fontSize(12);
+    writeUnicodePdfText(pdf, 'EDUSPHERE', { align: 'center' });
 
     pdf.moveDown(0.7);
 
-    pdf.fillColor('#172554')
-      .fontSize(21)
-      .text(input.title, { align: 'center' });
+    pdf.fillColor('#172554').fontSize(21);
+    writeUnicodePdfText(pdf, input.title, { align: 'center' });
 
     const metadata = [
       input.curriculum,
@@ -324,10 +360,8 @@ async function createPdfDocument(input: DocumentRequest) {
 
     if (metadata.length) {
       pdf.moveDown(0.5);
-      pdf.fillColor('#64748B')
-        .font('Helvetica')
-        .fontSize(9)
-        .text(metadata.join('  |  '), { align: 'center' });
+      pdf.fillColor('#64748B').fontSize(9);
+      writeUnicodePdfText(pdf, metadata.join('  |  '), { align: 'center' });
     }
 
     pdf.moveDown(1);
@@ -358,38 +392,23 @@ async function createPdfDocument(input: DocumentRequest) {
 
       if (heading) {
         const level = heading[1].length;
-        pdf.moveDown(0.5)
-          .fillColor('#263777')
-          .font('Helvetica-Bold')
-          .fontSize(level === 1 ? 16 : level === 2 ? 13 : 11)
-          .text(cleanInlineMarkdown(heading[2]), {
-            paragraphGap: 4,
-          });
+        pdf.moveDown(0.5).fillColor('#263777').fontSize(level === 1 ? 16 : level === 2 ? 13 : 11);
+        writeUnicodePdfText(pdf, cleanInlineMarkdown(heading[2]), { paragraphGap: 4 });
         pdf.moveDown(0.25);
         continue;
       }
 
       if (/^[-*]\s+/.test(line)) {
-        pdf.fillColor('#263445')
-          .font('Helvetica')
-          .fontSize(10)
-          .text(`•  ${cleanInlineMarkdown(line.replace(/^[-*]\s+/, ''))}`, {
-            indent: 12,
-            paragraphGap: 5,
-          });
+        pdf.fillColor('#263445').fontSize(10);
+        writeUnicodePdfText(pdf, `•  ${cleanInlineMarkdown(line.replace(/^[-*]\s+/, ''))}`, { indent: 12, paragraphGap: 5 });
         continue;
       }
 
       const numbered = line.match(/^(\d+)[.)]\s+(.+)$/);
 
       if (numbered) {
-        pdf.fillColor('#263445')
-          .font('Helvetica')
-          .fontSize(10)
-          .text(`${numbered[1]}.  ${cleanInlineMarkdown(numbered[2])}`, {
-            indent: 8,
-            paragraphGap: 5,
-          });
+        pdf.fillColor('#263445').fontSize(10);
+        writeUnicodePdfText(pdf, `${numbered[1]}.  ${cleanInlineMarkdown(numbered[2])}`, { indent: 8, paragraphGap: 5 });
         continue;
       }
 
@@ -403,31 +422,18 @@ async function createPdfDocument(input: DocumentRequest) {
           continue;
         }
 
-        pdf.fillColor('#334155')
-          .font('Helvetica')
-          .fontSize(8)
-          .text(cells.join('     |     '), {
-            paragraphGap: 5,
-          });
+        pdf.fillColor('#334155').fontSize(8);
+        writeUnicodePdfText(pdf, cells.join('     |     '), { paragraphGap: 5 });
         continue;
       }
 
-      pdf.fillColor('#263445')
-        .font('Helvetica')
-        .fontSize(10)
-        .text(cleanInlineMarkdown(line), {
-          align: 'left',
-          paragraphGap: 5,
-        });
+      pdf.fillColor('#263445').fontSize(10);
+      writeUnicodePdfText(pdf, cleanInlineMarkdown(line), { align: 'left', paragraphGap: 5 });
     }
 
     pdf.moveDown(1.5);
-    pdf.fillColor('#64748B')
-      .font('Helvetica-Oblique')
-      .fontSize(8)
-      .text('Prepared with EDUSPHERE · Review before classroom use', {
-        align: 'center',
-      });
+    pdf.fillColor('#64748B').fontSize(8);
+    writeUnicodePdfText(pdf, 'Prepared with EDUSPHERE · Review before classroom use', { align: 'center' });
 
     pdf.end();
   });

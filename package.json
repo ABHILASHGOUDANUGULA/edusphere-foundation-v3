@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "pdf:worker": "node --experimental-strip-types scripts/pdf-analysis-worker.ts",
     "test": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "dependencies": {
@@ -28,6 +29,11 @@
     "tesseract.js": "^7.0.0",
     "three": "^0.183.0",
     "zod": "^4.0.0"
+  },
+  "overrides": {
+    "pptxgenjs": {
+      "image-size": "2.0.3"
+    }
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

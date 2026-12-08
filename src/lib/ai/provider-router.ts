@@ -30,7 +30,10 @@ export class AIProviderError extends Error {
   }
 }
 
-export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } };
+export type ChatMessage = { role: "system" | "user" | "assistant"; content: string | ChatContentPart[] };
 export type ChatRequest = {
   messages: ChatMessage[];
   temperature?: number;
@@ -117,7 +120,7 @@ function shrinkLastUserMessage(messages: ChatMessage[]): ChatMessage[] | null {
   const index = messages.findLastIndex((message) => message.role === "user");
   if (index < 0) return null;
   const source = messages[index].content;
-  if (source.length < 2_000) return null;
+  if (typeof source !== "string" || source.length < 2_000) return null;
   let content: string;
   try {
     const payload = JSON.parse(source) as Record<string, unknown>;

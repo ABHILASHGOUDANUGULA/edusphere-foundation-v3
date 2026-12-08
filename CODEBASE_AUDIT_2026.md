@@ -1,5 +1,8 @@
 # EDUSPHERE codebase audit — 7 December 2026
 
+> **Historical snapshot:** This document records an earlier project state and may describe workflows or gaps that have since changed. For the current implementation, use `FINAL_DELIVERY_AUDIT.md`, `START_HERE.md` and `GOOGLE_DRIVE_SETUP.md`.
+
+
 ## Scope
 
 Inspected the project manifest and installed Next.js route-handler guidance, application/API file inventory, AI and game-factory implementation, Drive catalog/sync/OAuth paths, PDF extraction entry point, KVS DOCX generator, Supabase migrations, and Dashboard Resource Hub wiring. Searched tracked source (excluding dependencies/build output) for JSON parsing, provider/model identifiers, the reported old Drive folder ID, TODO/FIXME markers, game rendering, and resource generation. `.env.local` contents were not read.

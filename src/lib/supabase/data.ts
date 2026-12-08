@@ -1,4 +1,5 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { mapSubjectDatabaseRow } from "@/lib/academic-catalog";
 import type { AcademicClass, Chapter, GeneratedResource, GenerationJob, Subject } from "@/types";
 
 export async function getAcademicClasses(): Promise<AcademicClass[]> {
@@ -15,11 +16,11 @@ export async function getSubjectsForClass(classId: string): Promise<Subject[]> {
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase
     .from("subjects")
-    .select("id,class_id,name,created_at")
+    .select("id,class_id,subjects,created_at")
     .eq("class_id", classId)
-    .order("name");
+    .order("subjects");
   if (error) throw new Error(`Unable to load subjects: ${error.message}`);
-  return (data ?? []) as Subject[];
+  return (data ?? []).map(mapSubjectDatabaseRow);
 }
 
 export async function getOwnedChapters(): Promise<Chapter[]> {

@@ -1,5 +1,8 @@
 # EDUSPHERE consolidated codebase audit and delivery notes
 
+> **Historical snapshot:** This document records an earlier project state and may describe workflows or gaps that have since changed. For the current implementation, use `FINAL_DELIVERY_AUDIT.md`, `START_HERE.md` and `GOOGLE_DRIVE_SETUP.md`.
+
+
 ## Source inspected
 The supplied archive `zip zi (2).zip` was unpacked and inspected. It contains the Next.js 16 / React 19 / TypeScript application, Dashboard, Academic Explorer, Chapter Workspace, API routes, Supabase clients, four SQL migrations, package manifest and lockfile. The supplied ZIP passed archive integrity testing.
 

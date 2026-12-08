@@ -1,4 +1,7 @@
 # EDUSPHERE — Source Review & Final Vision Gap Register
+
+> **Historical snapshot:** This document records an earlier project state and may describe workflows or gaps that have since changed. For the current implementation, use `FINAL_DELIVERY_AUDIT.md`, `START_HERE.md` and `GOOGLE_DRIVE_SETUP.md`.
+
 Review baseline: `EDUSPHERE_BACKEND_MILESTONE_0007.zip` supplied in this conversation.
 
 ## Archive inspection

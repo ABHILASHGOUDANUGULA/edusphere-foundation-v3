@@ -101,3 +101,61 @@ export async function downloadDrivePdf(accessToken: string, fileId: string) {
   if (new TextDecoder().decode(bytes.slice(0, 5)) !== "%PDF-") throw new Error("The Drive file does not contain a valid PDF signature.");
   return bytes;
 }
+
+
+/** Find a child folder by exact name or create it beneath the supplied parent. */
+export async function findOrCreateDriveFolder(accessToken: string, parentId: string, name: string) {
+  const escapedName = name.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const url = new URL("https://www.googleapis.com/drive/v3/files");
+  url.searchParams.set("q", `'${parentId}' in parents and name = '${escapedName}' and mimeType = '${DRIVE_FOLDER_MIME}' and trashed = false`);
+  url.searchParams.set("pageSize", "100");
+  url.searchParams.set("fields", "files(id,name,mimeType)");
+  url.searchParams.set("supportsAllDrives", "true");
+  url.searchParams.set("includeItemsFromAllDrives", "true");
+  const existing = await driveJson<{ files?: DriveItem[] }>(url, accessToken);
+  const match = (existing.files || []).find((item) => item.name === name);
+  if (match) return match;
+
+  const response = await fetch("https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name,mimeType", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ name, mimeType: DRIVE_FOLDER_MIME, parents: [parentId] }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(45_000),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.id) throw new Error(payload?.error?.message || `Could not create Drive folder ${name}.`);
+  return payload as DriveItem;
+}
+
+/** Upload a PDF with Drive's resumable protocol (suitable for files above 5 MB). */
+export async function uploadDrivePdf(accessToken: string, parentId: string, fileName: string, bytes: Uint8Array) {
+  const init = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,webViewLink,modifiedTime,parents", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": "application/pdf",
+      "X-Upload-Content-Length": String(bytes.byteLength),
+    },
+    body: JSON.stringify({ name: fileName, mimeType: "application/pdf", parents: [parentId] }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(45_000),
+  });
+  if (!init.ok) {
+    const payload = await init.json().catch(() => null);
+    throw new Error(payload?.error?.message || `Google Drive upload could not be started (${init.status}).`);
+  }
+  const uploadUrl = init.headers.get("location");
+  if (!uploadUrl) throw new Error("Google Drive did not return a resumable upload URL.");
+  const uploaded = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "application/pdf", "Content-Length": String(bytes.byteLength) },
+    body: new Blob([bytes.buffer as ArrayBuffer], { type: "application/pdf" }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(120_000),
+  });
+  const payload = await uploaded.json().catch(() => null);
+  if (!uploaded.ok || !payload?.id) throw new Error(payload?.error?.message || `Google Drive PDF upload failed (${uploaded.status}).`);
+  return payload as DriveItem;
+}

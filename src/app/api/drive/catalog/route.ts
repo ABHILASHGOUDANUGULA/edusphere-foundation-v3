@@ -7,13 +7,13 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-type DriveNode = DriveItem & { folderPath: string; children?: DriveNode[]; driveStatus?: string; storagePath?: string; chapterId?: string | null };
+type DriveNode = DriveItem & { folderPath: string; children?: DriveNode[] };
 const MAX_NODES = 5000;
 const MAX_DEPTH = 10;
 const MAX_FOLDERS = 1200;
 
 function classFolder(name: string) {
-  return /^(?:class|grade)\s*[-_]?\s*(?:\d{1,2}|[ivx]{1,5})$/i.test(name.trim()) || /^\d{1,2}$/.test(name.trim());
+  return /^(?:(?:class|grade)\s*[-_]?\s*)?(?:\d{1,2}|i{1,3}|iv|v|vi{0,3}|ix|x|xi|xii)$/i.test(name.trim());
 }
 
 export async function POST(request: Request) {
@@ -45,6 +45,7 @@ export async function POST(request: Request) {
       const childLists = await Promise.all(batch.map(async ({ node, depth }) => ({ node, depth, items: await listDriveChildren(accessToken, node.id) })));
       for (const { node, depth, items } of childLists) {
         for (const item of items) {
+          if (item.mimeType !== DRIVE_FOLDER_MIME && item.mimeType !== "application/pdf") continue;
           nodeCount++;
           if (nodeCount > MAX_NODES) throw new Error(`Scan stopped at ${MAX_NODES} items. Split the Drive folder into smaller board folders and scan each one.`);
           const child: DriveNode = { ...item, folderPath: item.mimeType === DRIVE_FOLDER_MIME ? `${node.folderPath}/${item.name}` : node.folderPath };
@@ -72,21 +73,6 @@ export async function POST(request: Request) {
       const { error } = await supabase.from("drive_sync_files").upsert(pdfRows.slice(offset, offset + 100), { onConflict: "owner_id,drive_file_id", ignoreDuplicates: false });
       if (error) throw new Error(`Unable to save Drive catalog: ${error.message}. Apply migration 0013_drive_chapter_catalog.sql first.`);
     }
-
-    const fileState = new Map<string, { status: string; storage_path: string | null; chapter_id: string | null }>();
-    for (let offset = 0; offset < pdfRows.length; offset += 500) {
-      const ids = pdfRows.slice(offset, offset + 500).map((row) => String(row.drive_file_id));
-      const { data: states, error } = await supabase.from("drive_sync_files")
-        .select("drive_file_id,status,storage_path,chapter_id").eq("owner_id", user.id).in("drive_file_id", ids);
-      if (error) throw new Error(`Unable to load Drive import status: ${error.message}`);
-      for (const row of states || []) fileState.set(row.drive_file_id, { status: row.status, storage_path: row.storage_path, chapter_id: row.chapter_id });
-    }
-    function attachImportState(node: DriveNode) {
-      const state = fileState.get(node.id);
-      if (state) { node.driveStatus = state.status; node.storagePath = state.storage_path || undefined; node.chapterId = state.chapter_id; }
-      for (const child of node.children || []) attachImportState(child);
-    }
-    attachImportState(root);
 
     const classIds = new Set<string>();
     let subjectCount = 0;

@@ -112,6 +112,10 @@ const [kvsSuccess, setKvsSuccess] = useState('');
 const [pdfFile, setPdfFile] = useState<File | null>(null);
 const [pdfAnalyzing, setPdfAnalyzing] = useState(false);
 const [pdfError, setPdfError] = useState('');
+const [pdfMode, setPdfMode] = useState<'fast' | 'balanced' | 'visual'>('fast');
+const [ocrLanguages, setOcrLanguages] = useState<string[]>(['eng']);
+const [visualPages, setVisualPages] = useState('');
+const [pdfJob, setPdfJob] = useState<{id:string;status:string;processed:number;total:number;ocr:number;failed:number} | null>(null);
 const [pdfAnalysis, setPdfAnalysis] = useState<{
   fileName: string;
   pageCount: number;
@@ -292,26 +296,41 @@ async function analyzeNCERTPdf() {
   try {
     const formData = new FormData();
     formData.append('file', pdfFile);
+    formData.append('chapterId', chapterId);
+    formData.append('mode', pdfMode);
+    formData.append('ocrLanguages', ocrLanguages.join(','));
+    formData.append('visualPages', visualPages);
 
     const response = await fetch('/api/documents/analyze', {
       method: 'POST',
       body: formData,
     });
 
-    const data = await response.json();
-
-    if (!response.ok || !data.success) {
-      throw new Error(data.error || 'PDF analysis failed.');
+    const queued = await response.json();
+    if (!response.ok || !queued.success || !queued.analysisId) throw new Error(queued.error || 'PDF analysis could not be queued.');
+    setPdfJob({ id: queued.analysisId, status: queued.reused ? 'completed' : 'queued', processed: 0, total: Number(queued.pageCount || 0), ocr: 0, failed: 0 });
+    let data: { record?: Record<string, unknown>; pages?: unknown[] };
+    while (true) {
+      const statusResponse = await fetch(`/api/documents/analyze/${queued.analysisId}`, { cache: 'no-store' });
+      const status = await statusResponse.json();
+      if (!statusResponse.ok || !status.success) throw new Error(status.error || 'Unable to read PDF analysis progress.');
+      setPdfJob({ id: queued.analysisId, status: status.record.status, processed: Number(status.record.processed_pages || 0), total: Number(status.record.page_count || 0), ocr: Number(status.record.scanned_pages || 0), failed: Number(status.record.failed_pages || 0) });
+      if (status.record.status === 'completed') { data = status; break; }
+      if (status.record.status === 'failed' || status.record.status === 'cancelled') throw new Error(status.record.error_message || 'PDF analysis failed.');
+      await new Promise((resolve) => setTimeout(resolve, 900));
     }
+    const record = data.record || {};
+    const pageRows = (data.pages || []) as { page_number: number; classification: string; extracted_text: string; ocr_status: string; visual_text: string }[];
+    const extractedText = pageRows.map((page) => `--- Page ${page.page_number} (${page.classification}${page.ocr_status === 'completed' ? ', OCR' : ''}) ---\n${page.extracted_text || ''}\n${page.visual_text || ''}`).join('\n\n');
 
     setPdfAnalysis({
-      fileName: data.fileName,
-      pageCount: data.pageCount,
-      pagesExtracted: data.pagesExtracted,
-      characterCount: data.characterCount,
-      needsOCR: data.needsOCR,
-      message: data.message,
-      extractedText: data.extractedText,
+      fileName: String(record.source_file_name || pdfFile.name),
+      pageCount: Number(record.page_count || 0),
+      pagesExtracted: Number(record.processed_pages || 0),
+      characterCount: extractedText.length,
+      needsOCR: Number(record.scanned_pages || 0) > 0,
+      message: `Processed using ${String(record.processing_mode || 'fast')} mode; OCR used on ${Number(record.scanned_pages || 0)} page(s).`,
+      extractedText,
     });
   } catch (error) {
     setPdfError(
@@ -734,6 +753,15 @@ async function analyzeNCERTPdf() {
     }}
   />
 
+  <label htmlFor="pdf-processing-mode">Processing mode</label>
+  <select id="pdf-processing-mode" value={pdfMode} onChange={(event) => setPdfMode(event.target.value as 'fast' | 'balanced' | 'visual')}>
+    <option value="fast">Fast · selectable text only</option>
+    <option value="balanced">Balanced · OCR scanned and text-poor pages</option>
+    <option value="visual">Visual understanding · selected pages</option>
+  </select>
+  {pdfMode === 'balanced' && <fieldset><legend>OCR languages</legend>{[['eng','English'],['hin','Hindi'],['tel','Telugu']].map(([code,label]) => <label key={code}><input type="checkbox" checked={ocrLanguages.includes(code)} onChange={(event) => setOcrLanguages((old) => event.target.checked ? [...new Set([...old, code])] : old.filter((item) => item !== code))}/>{label}</label>)}</fieldset>}
+  {pdfMode === 'visual' && <label>Visual pages (comma separated, up to 15)<input value={visualPages} onChange={(event) => setVisualPages(event.target.value)} placeholder="e.g. 2, 5, 8" /></label>}
+
   {pdfFile && (
     <p>
       Selected file: <strong>{pdfFile.name}</strong>
@@ -764,6 +792,8 @@ async function analyzeNCERTPdf() {
       {pdfError}
     </div>
   )}
+
+  {pdfJob && <div role="status" aria-live="polite"><strong>{pdfJob.status.replaceAll('_', ' ')}</strong>{pdfJob.total > 0 && <><p>Extracted {pdfJob.processed} / {pdfJob.total} pages · OCR {pdfJob.ocr} · Failed {pdfJob.failed}</p><progress value={pdfJob.processed} max={pdfJob.total}/></>}{pdfAnalyzing && pdfJob.id && <button type="button" onClick={() => void fetch(`/api/documents/analyze/${pdfJob.id}`, { method: 'DELETE' })}>Cancel analysis</button>}</div>}
 
   {pdfAnalysis && (
     <div className="ai-success-message">

@@ -1,5 +1,8 @@
 # EDUSPHERE — Deep Codebase Audit & Repair Notes
 
+> **Historical snapshot:** This document records an earlier project state and may describe workflows or gaps that have since changed. For the current implementation, use `FINAL_DELIVERY_AUDIT.md`, `START_HERE.md` and `GOOGLE_DRIVE_SETUP.md`.
+
+
 Audit source: uploaded `zip zi.zip` (62 ZIP entries; 37 text/config/source files; 13,238 total text lines including generated TypeScript build metadata and package lock).
 
 ## 1. What is in this package

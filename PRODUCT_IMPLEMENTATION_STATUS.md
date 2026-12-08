@@ -1,5 +1,8 @@
 # EDUSPHERE Resource Hub implementation status
 
+> **Historical snapshot:** This document records an earlier project state and may describe workflows or gaps that have since changed. For the current implementation, use `FINAL_DELIVERY_AUDIT.md`, `START_HERE.md` and `GOOGLE_DRIVE_SETUP.md`.
+
+
 ## Added in this workspace update
 
 - The signed-in teacher now lands in a Resource Hub with board, class, subject, chapter and activity filters.

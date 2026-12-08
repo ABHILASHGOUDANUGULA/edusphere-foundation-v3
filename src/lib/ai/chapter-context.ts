@@ -32,9 +32,10 @@ function splitPassages(source: string): Passage[] {
 export function buildChapterContext(source: string, hints: string, maxCharacters = 28_000) {
   const passages = splitPassages(source).filter((passage) => passage.text.length > 0);
   if (source.length <= maxCharacters) return source;
-  if (!passages.length) return source.slice(0, maxCharacters);
+  if (!passages.length) return `[Source excerpt shortened to ${maxCharacters} characters; the complete chapter remains saved in the workspace.]\n${source.slice(0, maxCharacters)}`;
 
   const hintTokens = [...tokenize(hints)].filter((token) => !COMMON_WORDS.has(token));
+  const selectionLimit = Math.max(500, maxCharacters - 500);
   const ranked = passages.map((passage, index) => {
     const tokens = tokenize(passage.text);
     const overlap = hintTokens.reduce((score, token) => score + (tokens.has(token) ? 1 : 0), 0);
@@ -44,13 +45,13 @@ export function buildChapterContext(source: string, hints: string, maxCharacters
   const chosen = new Map<number, Passage>();
   let used = 0;
   for (const candidate of [ranked[0], ranked[ranked.length - 1]]) {
-    if (candidate && !chosen.has(candidate.index) && used + candidate.passage.text.length < maxCharacters * 0.45) {
+    if (candidate && !chosen.has(candidate.index) && used + candidate.passage.text.length < selectionLimit * 0.45) {
       chosen.set(candidate.index, candidate.passage); used += candidate.passage.text.length;
     }
   }
   for (const candidate of [...ranked].sort((a, b) => b.score - a.score || a.index - b.index)) {
     if (chosen.has(candidate.index)) continue;
-    const allowance = maxCharacters - used;
+    const allowance = selectionLimit - used;
     if (allowance < 500) break;
     const text = candidate.passage.text.length > allowance - 80
       ? `${candidate.passage.text.slice(0, Math.max(0, allowance - 80))} [passage shortened]`
@@ -58,7 +59,11 @@ export function buildChapterContext(source: string, hints: string, maxCharacters
     chosen.set(candidate.index, { ...candidate.passage, text });
     used += text.length;
   }
-  return [...chosen.entries()].sort(([a], [b]) => a - b)
+  const selected = [...chosen.entries()].sort(([a], [b]) => a - b);
+  const selectedPageLabels = selected.map(([, passage]) => passage.label).join(", ");
+  const omitted = Math.max(0, passages.length - selected.length);
+  return `[Relevant source selection: ${selected.length} of ${passages.length} passages; selected ${selectedPageLabels || "none"}; ${omitted} omitted because context is bounded. Full page text remains saved.]\n`
+    + selected
     .map(([, passage]) => `[Source ${passage.label}; character offsets ${passage.start}-${passage.end}]\n${passage.text}`)
     .join("\n\n");
 }

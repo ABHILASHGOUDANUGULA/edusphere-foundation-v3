@@ -25,7 +25,7 @@ export async function GET(request: Request) {
     url.searchParams.set("client_id", clientId);
     url.searchParams.set("redirect_uri", redirectUri);
     url.searchParams.set("response_type", "code");
-    url.searchParams.set("scope", "openid email https://www.googleapis.com/auth/drive.readonly");
+    url.searchParams.set("scope", "openid email https://www.googleapis.com/auth/drive");
     url.searchParams.set("access_type", "offline");
     url.searchParams.set("prompt", "consent");
     url.searchParams.set("include_granted_scopes", "true");

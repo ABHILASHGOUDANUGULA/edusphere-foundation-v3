@@ -1,3 +1,5 @@
+> **Current implementation note (8 December 2026):** This file contains historical milestone notes. Some earlier sections describe the previous read-only Drive import and local PDF-storage workflow. The authoritative current behavior and setup are in `FINAL_DELIVERY_AUDIT.md` and `GOOGLE_DRIVE_SETUP.md`: source PDFs are stored in Google Drive, missing folder levels are created during upload, and Drive PDFs can be selected for OCR/resource generation. Apply migration 0018 for board/class-band instructions.
+
 # EDUSPHERE V2 – audited foundation
 
 This package is an additive upgrade of the supplied EDUSPHERE project. It preserves the existing
@@ -183,3 +185,14 @@ npm.cmd run build
 npm.cmd run dev
 ```
 A successful build does not verify Google OAuth. OAuth requires valid Google Cloud credentials, an exact redirect URI and a live signed-in Supabase session.
+
+
+## Resource library additions (December 2026)
+
+- Resource Hub includes major Indian and international board cards, followed by class, subject, chapter and resource-type cards. Empty resource types open the chapter-specific generation studio; saved resources can be previewed and exported as Word/PDF.
+- Google Drive is the canonical source-PDF store. The Google Drive tab supports a saved root folder and recursive folder browsing; the separate Create Manually tab uploads PDFs and automatically creates missing board/class/subject/chapter folders.
+- Drive PDFs can be selected in the Resource Studio and analysed without copying the source PDF into Supabase.
+- The Instruction Centre supports board + class-band profiles for competencies, learning outcomes and custom generation commands.
+- PDF analysis now OCRs image-containing pages as well as image-only pages and combines OCR text with selectable PDF text.
+
+Apply the new additive migration `supabase/migrations/0018_curriculum_instruction_profiles.sql` after the existing migrations. Reconnect Google Drive to grant the expanded upload/folder-management scope.

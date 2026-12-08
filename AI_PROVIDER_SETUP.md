@@ -31,3 +31,23 @@ The router deduplicates attempts, remembers `model_not_found` failures for the l
 - `malformed_response`: the provider did not return the expected content shape. Structured game and worksheet responses receive one schema-guided repair attempt; invalid output is not saved as a successful resource.
 
 The Resource Hub's **AI Provider Settings** view reports configuration status, prefixes, model candidates, timeouts and fallback budget. It never returns credentials.
+
+## OpenAI / ChatGPT API provider
+
+The generic provider router also supports OpenAI's Chat Completions endpoint. Add these server-side values to `.env.local`:
+
+- `OPENAI_BASE_URL=https://api.openai.com/v1`
+- `OPENAI_API_KEY=...`
+- `OPENAI_MODEL=...` (an exact model ID enabled in your API project)
+- `OPENAI_API_FORMAT=openai-compatible`
+- `OPENAI_JSON_MODE=true`
+
+Set `AI_PROVIDER_ORDER=openai,freellmapi` to prefer OpenAI and fall back to FreeLLMAPI. This is an API integration, not a ChatGPT website login; API usage is billed separately from normal ChatGPT app usage.
+
+## Direct PDF visual analysis
+
+If you also set `OPENAI_VISION_MODEL` to a model that accepts PDF/image inputs, the PDF analysis route sends the original PDF bytes to the OpenAI Responses API as an `input_file` at high detail. The model can inspect page images, diagrams, charts, tables and photographs in addition to PDF.js text extraction and Tesseract OCR. `OPENAI_VISION_MODEL` must be set explicitly and can be different from `OPENAI_MODEL`; leaving it blank prevents source PDFs from being sent to OpenAI. If OpenAI is not configured or the request fails, PDF.js/Tesseract extraction still completes and the UI reports the fallback.
+
+The app limits PDFs to 20 MB and the OpenAI visual call has a bounded timeout/output limit. PDF page images increase token usage. The source PDF is sent to OpenAI only when this feature is configured; it is not stored in Supabase Storage by the new workflow.
+
+See `GOOGLE_DRIVE_SETUP.md` for the full Google Drive and OpenAI setup.

@@ -1,12 +1,153 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import PptxGenJS from "pptxgenjs";
 import { parseAIJson } from "../src/lib/ai/json.ts";
 import { buildChapterContext } from "../src/lib/ai/chapter-context.ts";
 import { classifyAIError, requestChatCompletion, resetInvalidAIModelsForTests } from "../src/lib/ai/provider-router.ts";
 import { interactiveWorksheetSchema } from "../src/lib/ai/interactive-worksheet.ts";
 import { printableWorksheetSchema, studentNotesSchema } from "../src/lib/ai/resource-schemas.ts";
 import { driveFolderRequestMatchesSaved, parseDriveFolderSelection } from "../src/lib/google-drive-folder.ts";
+import { readFile } from "node:fs/promises";
+import { secureGameHtml, validateGameHtml } from "../src/lib/game-library.ts";
 import { gameIdeasSchema, gameSpecSchema, immersiveGameSpecSchema, isImmersiveGameSpec } from "../src/lib/game-factory/schema.ts";
+import { mapSubjectDatabaseRow } from "../src/lib/academic-catalog.ts";
+import {
+  INSTRUCTION_PROFILE_OPTIONS,
+  legacyInstructionLabels,
+  instructionProfileTypeForGenerationResource,
+  isInstructionProfileResourceType,
+} from "../src/lib/instruction-resource-types.ts";
+
+
+test("curriculum instruction profiles are private and scoped to the authenticated owner", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/0018_curriculum_instruction_profiles.sql", import.meta.url), "utf8");
+  assert.match(sql, /create table if not exists public\.curriculum_instruction_profiles/i);
+  assert.match(sql, /unique\(owner_id, board_name, class_band\)/i);
+  assert.match(sql, /enable row level security/i);
+  assert.match(sql, /using \(owner_id = \(select auth\.uid\(\)\)\)/i);
+  assert.match(sql, /grant select, insert, update, delete .* to authenticated/i);
+  assert.match(sql, /revoke all .* from public, anon, authenticated/i);
+  assert.doesNotMatch(sql, /grant .* to anon/i);
+});
+
+test("Drive upload flow writes PDFs to the selected Drive root and not Supabase Storage", async () => {
+  const [upload, download, oauth, legacyImport, legacySync] = await Promise.all([
+    readFile(new URL("../src/app/api/drive/upload/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/app/api/drive/download/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/app/api/drive/connect/route.ts", import.meta.url), "utf8"),
+    import("node:fs/promises").then(({ access }) => access(new URL("../src/app/api/drive/import/route.ts", import.meta.url)).then(() => true).catch(() => false)),
+    import("node:fs/promises").then(({ access }) => access(new URL("../src/app/api/drive/sync/route.ts", import.meta.url)).then(() => true).catch(() => false)),
+  ]);
+  assert.match(upload, /getDriveItem\(accessToken, rootId\)/);
+  assert.match(upload, /findOrCreateDriveFolder/);
+  assert.match(upload, /uploadDrivePdf/);
+  assert.match(upload, /drive_sync_files/);
+  assert.doesNotMatch(upload, /storage\.from\(/);
+  assert.match(download, /eq\("owner_id", user\.id\)/);
+  assert.match(oauth, /https:\/\/www\.googleapis\.com\/auth\/drive/);
+  assert.equal(legacyImport, false);
+  assert.equal(legacySync, false);
+});
+
+test("PDF analysis queues private, deduplicated documents for the durable worker", async () => {
+  const [route, worker, migration, generate] = await Promise.all([
+    readFile(new URL("../src/app/api/documents/analyze/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../scripts/pdf-analysis-worker.ts", import.meta.url), "utf8"),
+    readFile(new URL("../supabase/migrations/0019_durable_pdf_analysis.sql", import.meta.url), "utf8"),
+    readFile(new URL("../src/app/api/ai/generate/route.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(route, /createHash\("sha256"\)/);
+  assert.match(route, /source-pdfs/);
+  assert.match(route, /file\.size > PDF_MAX_FILE_BYTES/);
+  assert.match(route, /status: "queued"/);
+  assert.match(worker, /claim_pdf_analysis_record/);
+  assert.match(worker, /pdf_analysis_pages/);
+  assert.match(migration, /enable row level security/i);
+  assert.match(migration, /skip locked/i);
+  assert.match(generate, /chapterId: z\.string\(\)\.uuid\(\)\.optional\(\)/);
+  assert.match(generate, /pdf_analysis_pages/);
+  assert.doesNotMatch(route, /OPENAI_VISION_MODEL|openai\.com\/v1\/responses/);
+});
+
+test("instruction profile labels persist the seven allowed database values", () => {
+  assert.deepEqual(INSTRUCTION_PROFILE_OPTIONS.map(({ value }) => value), [
+    "lesson_plan", "notes", "game", "presentation", "worksheet", "tlm", "reading_resources",
+  ]);
+  for (const { label, value } of INSTRUCTION_PROFILE_OPTIONS) {
+    assert.equal(isInstructionProfileResourceType(value), true, `${label} should be a valid database value`);
+    assert.equal(instructionProfileTypeForGenerationResource(label), value);
+    assert.ok(legacyInstructionLabels(value).length > 0);
+  }
+  assert.equal(instructionProfileTypeForGenerationResource("Student Notes"), "notes");
+  assert.ok(legacyInstructionLabels("notes").includes("Student Notes"));
+  assert.equal(instructionProfileTypeForGenerationResource("Interactive Worksheet"), "worksheet");
+  assert.equal(instructionProfileTypeForGenerationResource("unrecognized resource"), undefined);
+  assert.equal(isInstructionProfileResourceType("Lesson Plan"), false);
+});
+
+test("manual game packages accept a complete HTML document and reject oversized or nested-frame packages", () => {
+  const html = "<!doctype html><html><head></head><body><script>document.body.textContent='play';</script></body></html>";
+  assert.equal(validateGameHtml(html), true);
+  assert.equal(validateGameHtml("<html><body>incomplete"), false);
+  assert.equal(validateGameHtml(`<html><body><iframe></iframe></body></html>`), false);
+  assert.equal(validateGameHtml(`<html>${"x".repeat(2 * 1024 * 1024)}</html>`), false);
+  const secured = secureGameHtml(html);
+  assert.match(secured, /connect-src 'none'/);
+  assert.match(secured, /default-src 'none'/);
+});
+
+test("manual game management migration keeps game source private and checks administrator role", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/0016_manual_game_library.sql", import.meta.url), "utf8");
+  assert.match(sql, /revoke all on public\.educational_game_sources, public\.educational_game_versions from public, anon, authenticated/i);
+  assert.match(sql, /p\.role = 'admin'/i);
+  assert.match(sql, /status = 'published'/i);
+  assert.doesNotMatch(sql, /drop table/i);
+});
+
+test("profile reads are granted only to authenticated users and remain owner-scoped by RLS", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/0017_profiles_read_own.sql", import.meta.url), "utf8");
+  assert.match(sql, /grant select on public\.profiles to authenticated/i);
+  assert.match(sql, /id = \(select auth\.uid\(\)\)/i);
+  assert.match(sql, /revoke all on public\.profiles from public, anon/i);
+  assert.doesNotMatch(sql, /grant .*\b(update|delete|insert|all)\b/i);
+});
+
+test("legacy AI game endpoints are disabled and cannot call a game provider", async () => {
+  const [plan, generate, resourceApi] = await Promise.all([
+    readFile(new URL("../src/app/api/games/plan/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/app/api/games/generate/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/app/api/ai/generate/route.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(plan, /status:\s*410/);
+  assert.match(generate, /status:\s*410/);
+  assert.doesNotMatch(plan + generate, /requestGameAI|requestChatCompletion/);
+  assert.match(resourceApi, /AI game generation is disabled/);
+});
+
+test("subject catalog rows adapt the actual subjects column to the app model", () => {
+  assert.deepEqual(mapSubjectDatabaseRow({
+    id: "subject-id",
+    class_id: "class-id",
+    subjects: "Mathematics",
+    created_at: "2026-12-08T00:00:00.000Z",
+  }), {
+    id: "subject-id",
+    class_id: "class-id",
+    name: "Mathematics",
+    created_at: "2026-12-08T00:00:00.000Z",
+  });
+});
+
+test("PowerPoint dependency still emits a valid PPTX package", async () => {
+  const deck = new PptxGenJS();
+  deck.layout = "LAYOUT_WIDE";
+  const slide = deck.addSlide();
+  slide.addText("Chapter overview", { x: 1, y: 1, w: 8, h: 1 });
+  const output = await deck.write({ outputType: "nodebuffer" });
+  const bytes = Buffer.from(output);
+  assert.equal(bytes.subarray(0, 2).toString("ascii"), "PK");
+  assert.ok(bytes.length > 1_000);
+});
 
 test("AI JSON parser accepts fenced JSON and JSON surrounded by prose", () => {
   assert.deepEqual(parseAIJson('```json\n{"ok":true}\n```'), { value: { ok: true } });

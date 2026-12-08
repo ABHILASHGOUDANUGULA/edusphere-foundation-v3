@@ -1,273 +1,137 @@
-
-import { pathToFileURL } from "node:url";
-import path from "node:path";
-import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
-import { createWorker } from "tesseract.js";
-import {
-  createCanvas,
-  DOMMatrix,
-  ImageData,
-  Path2D,
-} from "@napi-rs/canvas";
+import type { PdfMode } from "@/lib/pdf/engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024;
-const MAX_PAGES = 100;
-const MAX_EXTRACTED_CHARACTERS = 300_000;
-const OCR_RENDER_SCALE = 1.5;
+const allowedLanguages = new Set(["eng", "hin", "tel"]);
+const allowedModes = new Set<PdfMode>(["fast", "balanced", "visual"]);
+const PDF_MAX_FILE_BYTES = 20 * 1024 * 1024;
+const PDF_MAX_PAGES = 100;
 
-type ExtractedPage = {
-  pageNumber: number;
-  text: string;
-  method: "PDF text" | "OCR" | "No text found";
-};
-
-const pdfWorkerPath = path.join(
-  process.cwd(),
-  "node_modules",
-  "pdfjs-dist",
-  "legacy",
-  "build",
-  "pdf.worker.mjs"
-);
-
-if (fs.existsSync(pdfWorkerPath)) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = pathToFileURL(pdfWorkerPath).href;
-} else {
-  // Fallback to CDN worker for non-standard node_modules deployment environments
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+function safePageList(value: FormDataEntryValue | null) {
+  if (typeof value !== "string" || !value.trim()) return [];
+  const pages = value.split(",").map((part) => Number(part.trim()));
+  if (pages.some((page) => !Number.isInteger(page) || page < 1 || page > PDF_MAX_PAGES)) throw new Error("Visual page numbers must be between 1 and 100.");
+  return [...new Set(pages)].slice(0, 15);
 }
+
 export async function POST(request: NextRequest) {
   const supabase = await createSupabaseServerClient();
   const { data: { user }, error: authError } = await supabase.auth.getUser();
-  if (authError || !user) {
-    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  }
-
-  let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
-  let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+  if (authError || !user) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
 
   try {
-    const formData = await request.formData();
-    const file = formData.get("file");
+    const form = await request.formData();
+    const file = form.get("file");
+    const chapterId = form.get("chapterId");
+    const driveFileId = form.get("driveFileId");
+    if (!(file instanceof File)) return NextResponse.json({ error: "Choose a PDF file." }, { status: 400 });
+    if (typeof chapterId !== "string" || !/^[0-9a-f-]{36}$/i.test(chapterId)) return NextResponse.json({ error: "Select a chapter before analyzing the PDF." }, { status: 400 });
+    const isPdfExtension = file.name.toLocaleLowerCase().endsWith(".pdf");
+    const isPdfMime = file.type === "application/pdf" || file.type === "" || file.type === "application/octet-stream";
+    if (!isPdfExtension || !isPdfMime) return NextResponse.json({ error: "Choose a PDF file with a .pdf extension and a supported PDF MIME type." }, { status: 415 });
+    if (!file.size || file.size > PDF_MAX_FILE_BYTES) return NextResponse.json({ error: "PDF must be between 1 byte and 20 MB." }, { status: 413 });
 
-    if (!(file instanceof File)) {
-      return NextResponse.json(
-        { error: "Please upload a PDF file." },
-        { status: 400 }
-      );
+    const { data: chapter, error: chapterError } = await supabase.from("chapters").select("id")
+      .eq("id", chapterId).eq("owner_id", user.id).maybeSingle();
+    if (chapterError || !chapter) return NextResponse.json({ error: "The selected chapter was not found in your workspace." }, { status: 404 });
+    let driveSyncFileId: string | null = null;
+    if (typeof driveFileId === "string" && driveFileId.trim()) {
+      const { data: driveFile, error: driveError } = await supabase.from("drive_sync_files").select("id")
+        .eq("owner_id", user.id).eq("drive_file_id", driveFileId).eq("mime_type", "application/pdf").maybeSingle();
+      if (driveError || !driveFile) return NextResponse.json({ error: "The selected Drive PDF is not in your indexed library." }, { status: 404 });
+      driveSyncFileId = driveFile.id;
     }
 
-    if (
-      file.type !== "application/pdf" &&
-      !file.name.toLowerCase().endsWith(".pdf")
-    ) {
-      return NextResponse.json(
-        { error: "Only PDF files are supported." },
-        { status: 400 }
-      );
-    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (new TextDecoder().decode(bytes.slice(0, 5)) !== "%PDF-") return NextResponse.json({ error: "The selected file does not have a valid PDF signature." }, { status: 415 });
+    const fileHash = createHash("sha256").update(bytes).digest("hex");
+    const modeValue = form.get("mode");
+    const mode: PdfMode = typeof modeValue === "string" && allowedModes.has(modeValue as PdfMode) ? modeValue as PdfMode : "fast";
+    const languagesValue = form.get("ocrLanguages");
+    const requestedLanguages = typeof languagesValue === "string" ? languagesValue.split(",").map((value) => value.trim()) : ["eng"];
+    const ocrLanguages = [...new Set(requestedLanguages.filter((language) => allowedLanguages.has(language)))];
+    if (!ocrLanguages.length) ocrLanguages.push("eng");
+    const visualPages = safePageList(form.get("visualPages"));
+    if (mode === "visual" && !visualPages.length) return NextResponse.json({ error: "Enter at least one page number for optional visual analysis." }, { status: 400 });
 
-    if (file.size === 0 || file.size > MAX_FILE_SIZE) {
-      return NextResponse.json(
-        { error: "The PDF must be smaller than 20 MB and cannot be empty." },
-        { status: 400 }
-      );
-    }
-
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-
-    const signature = new TextDecoder().decode(bytes.slice(0, 5));
-
-    if (signature !== "%PDF-") {
-      return NextResponse.json(
-        { error: "The uploaded file is not a valid PDF." },
-        { status: 400 }
-      );
-    }
-
-    // Make native canvas APIs available to PDF.js.
-    const canvasGlobals = globalThis as unknown as Record<
-  string,
-  unknown
->;
-
-canvasGlobals.DOMMatrix ??= DOMMatrix;
-canvasGlobals.ImageData ??= ImageData;
-canvasGlobals.Path2D ??= Path2D;
-
-    loadingTask = pdfjsLib.getDocument({
-  data: bytes,
-  useSystemFonts: true,
-});
-
-    const pdf = await loadingTask.promise;
-
-    if (pdf.numPages > MAX_PAGES) {
-      return NextResponse.json(
-        {
-          error: `This version supports a maximum of ${MAX_PAGES} pages per PDF.`,
-        },
-        { status: 400 }
-      );
-    }
-
-    const pages: ExtractedPage[] = [];
-    let totalCharacters = 0;
-    let ocrPages = 0;
-    let textPages = 0;
-
-    for (
-      let pageNumber = 1;
-      pageNumber <= pdf.numPages &&
-      totalCharacters < MAX_EXTRACTED_CHARACTERS;
-      pageNumber++
-    ) {
-      const page = await pdf.getPage(pageNumber);
-      const textContent = await page.getTextContent();
-
-      let pageText = textContent.items
-        .filter(
-          (item): item is typeof item & { str: string } =>
-            "str" in item && typeof item.str === "string"
-        )
-        .map((item) => item.str)
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim();
-
-      let method: ExtractedPage["method"] = "PDF text";
-
-      // If the page contains very little selectable text,
-      // render it and use OCR to recognise printed text.
-      if (pageText.length < 30) {
-        try {
-          if (!worker) {
-            worker = await createWorker("eng+hin+tel");
-          }
-
-          const viewport = page.getViewport({
-            scale: OCR_RENDER_SCALE,
-          });
-
-          const width = Math.ceil(viewport.width);
-          const height = Math.ceil(viewport.height);
-
-          const canvas = createCanvas(width, height);
-          const context = canvas.getContext("2d");
-
-          await page.render({
-  canvas: canvas as unknown as HTMLCanvasElement,
-  canvasContext:
-    context as unknown as CanvasRenderingContext2D,
-  viewport,
-}).promise;
-
-          const imageBuffer = canvas.toBuffer("image/png");
-          const recognition = await worker.recognize(imageBuffer);
-
-          const ocrText = recognition.data.text
-            .replace(/\s+/g, " ")
-            .trim();
-
-          if (ocrText.length > pageText.length) {
-            pageText = ocrText;
-            method = "OCR";
-            ocrPages++;
-          } else if (pageText.length > 0) {
-            textPages++;
-          } else {
-            method = "No text found";
-          }
-        } catch (ocrError) {
-          console.error(
-            `OCR failed on page ${pageNumber}:`,
-            ocrError
-          );
-
-          method =
-            pageText.length > 0 ? "PDF text" : "No text found";
-        }
-      } else {
-        textPages++;
+    const { data: existing, error: existingError } = await supabase.from("pdf_analysis_records").select("id,status,page_count,processing_mode,ocr_languages,visual_pages")
+      .eq("owner_id", user.id).eq("file_hash", fileHash).eq("chapter_id", chapterId).maybeSingle();
+    if (existingError) throw new Error("Unable to check for a previous analysis.");
+    if (existing) {
+      const requestedVisualPages = [...visualPages].sort((a, b) => a - b);
+      const previousVisualPages = [...(existing.visual_pages || [])].sort((a, b) => a - b);
+      const sameLanguages = JSON.stringify([...(existing.ocr_languages || [])].sort()) === JSON.stringify([...ocrLanguages].sort());
+      const sameVisualPages = JSON.stringify(previousVisualPages) === JSON.stringify(requestedVisualPages);
+      const processingOptionsChanged = existing.processing_mode !== mode || !sameLanguages || !sameVisualPages;
+      if (existing.status === "completed" && processingOptionsChanged) {
+        const { error: queueError } = await supabase.from("pdf_analysis_records").update({
+          processing_mode: mode,
+          ocr_languages: ocrLanguages,
+          visual_pages: visualPages,
+          status: "queued",
+          cancel_requested: false,
+          error_message: null,
+          started_at: null,
+          completed_at: null,
+          lease_expires_at: null,
+          updated_at: new Date().toISOString(),
+        }).eq("id", existing.id).eq("owner_id", user.id);
+        if (queueError) throw new Error("The saved PDF could not be queued for the requested processing mode.");
+        await supabase.from("chapters").update({ processing_status: "pending", updated_at: new Date().toISOString() })
+          .eq("id", chapterId).eq("owner_id", user.id);
+        return NextResponse.json({ success: true, analysisId: existing.id, reused: true, status: "queued", pageCount: existing.page_count }, { status: 202 });
       }
-
-      pages.push({
-        pageNumber,
-        text: pageText,
-        method,
-      });
-
-      totalCharacters += pageText.length;
-
-      await page.cleanup();
+      return NextResponse.json({ success: true, analysisId: existing.id, reused: true, status: existing.status, pageCount: existing.page_count }, { status: existing.status === "completed" ? 200 : 202 });
     }
 
-    const extractedText = pages
-      .map(
-        (page) =>
-          `--- Page ${page.pageNumber} (${page.method}) ---\n${page.text}`
-      )
-      .join("\n\n")
-      .slice(0, MAX_EXTRACTED_CHARACTERS);
-
-    const pagesWithText = pages.filter(
-      (page) => page.text.length >= 20
-    ).length;
-
-    const needsOCR =
-      pagesWithText < Math.ceil(pdf.numPages * 0.5);
-
-    return NextResponse.json({
-      success: true,
-      fileName: file.name,
-      fileSize: file.size,
-      pageCount: pdf.numPages,
-      pagesExtracted: pages.length,
-      characterCount: extractedText.length,
-      textPages,
-      ocrPages,
-      needsOCR,
-      extractionMethod: "PDF text extraction and OCR",
-      pages,
-      extractedText,
-      message: needsOCR
-        ? "Some pages could not be read. Further OCR or manual review may be required."
-        : "PDF text extraction and OCR completed.",
-    });
-  } catch (error) {
-  console.error("PDF analysis error:", error);
-
-  const errorDetails =
-    error instanceof Error
-      ? `${error.name}: ${error.message}\n${error.stack || ''}`
-      : String(error);
-
-  return NextResponse.json(
-    {
-      error: "PDF analysis failed.",
-      details:
-        process.env.NODE_ENV === "development"
-          ? errorDetails
-          : undefined,
-    },
-    { status: 500 }
-  );
-}
- finally {
-    if (worker) {
-      await worker.terminate().catch(console.error);
+    const storagePath = `${user.id}/${fileHash}.pdf`;
+    const { error: storageError } = await supabase.storage.from("source-pdfs").upload(storagePath, bytes, { contentType: "application/pdf", upsert: true, cacheControl: "private, no-store" });
+    if (storageError) throw new Error("The PDF could not be stored in your private document library.");
+    const values = {
+      owner_id: user.id,
+      chapter_id: chapterId,
+      drive_sync_file_id: driveSyncFileId,
+      source_storage_path: storagePath,
+      source_file_name: file.name.slice(0, 240),
+      file_hash: fileHash,
+      file_size_bytes: file.size,
+      processing_mode: mode,
+      ocr_languages: ocrLanguages,
+      visual_pages: visualPages,
+      status: "queued",
+      cancel_requested: false,
+      error_message: null,
+      started_at: null,
+      completed_at: null,
+      lease_expires_at: null,
+      updated_at: new Date().toISOString(),
+    };
+    const { data: created, error: createError } = await supabase.from("pdf_analysis_records").insert(values).select("id,status").single();
+    let analysisId = created?.id as string | undefined;
+    let status = created?.status || "queued";
+    if (createError) {
+      const { data: raced } = await supabase.from("pdf_analysis_records").select("id,status")
+        .eq("owner_id", user.id).eq("file_hash", fileHash).eq("chapter_id", chapterId).maybeSingle();
+      if (!raced) throw new Error("The PDF analysis job could not be created.");
+      analysisId = raced.id;
+      status = raced.status;
     }
-
-    if (loadingTask) {
-      await loadingTask.destroy().catch(console.error);
-    }
+    await supabase.from("chapters").update({ processing_status: "pending", updated_at: new Date().toISOString() })
+      .eq("id", chapterId).eq("owner_id", user.id);
+    return NextResponse.json({ success: true, analysisId, reused: Boolean(createError), status }, { status: 202 });
+  } catch (reason) {
+    const message = reason instanceof Error && reason.message.startsWith("Visual page") ? reason.message
+      : reason instanceof Error && reason.message === "The selected file does not have a valid PDF signature." ? reason.message
+        : reason instanceof Error && reason.message === "Choose a PDF file." ? reason.message
+          : reason instanceof Error && /between 1 byte and 20 MB/.test(reason.message) ? reason.message
+            : "PDF analysis could not be queued. Check the PDF and try again.";
+    const status = message.startsWith("Visual page") ? 400 : 500;
+    console.error("Unable to queue PDF analysis", reason instanceof Error ? reason.message : "unknown error");
+    return NextResponse.json({ error: message }, { status });
   }
 }

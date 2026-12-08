@@ -116,6 +116,7 @@ const styles: Record<string, React.CSSProperties> = {
   card: {
     width: "100%",
     maxWidth: 430,
+    boxSizing: "border-box",
     background: "#fff",
     padding: 36,
     borderRadius: 18,
