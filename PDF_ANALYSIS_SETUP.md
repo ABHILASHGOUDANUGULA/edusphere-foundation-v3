@@ -8,7 +8,7 @@ Run the project migrations with the Supabase CLI:
 supabase db push
 ```
 
-For a manual SQL Editor setup, run [0019_durable_pdf_analysis.sql](supabase/migrations/0019_durable_pdf_analysis.sql) after the existing migrations. The private `source-pdfs` Storage bucket and owner policies are created by migration 0013; confirm it has also been applied. The new migration is additive and does not remove existing analysis or chapter data.
+For a manual SQL Editor setup, apply every migration that is not yet applied, in numeric order. In particular, migration 0013 creates the private `source-pdfs` Storage bucket and owner policies, while migration 0019 adds the durable queue columns, page-results table, and atomic worker-claim function. If the API reports a missing schema or permission, do not disable RLS: apply the missing migration and verify the owner policies and grants. The new migration is additive and does not remove existing analysis or chapter data.
 
 ## Worker
 
@@ -23,7 +23,7 @@ Set these server-only environment variables for the worker:
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY` — never expose this value to browser code.
 
-The worker downloads each source from the private `source-pdfs` bucket, persists page results as they complete, and updates the chapter content. A Next.js request process does not run background promises. If no worker is running, newly submitted jobs remain queued until one starts. Production deployments need a long-running worker service with network access to Supabase and the Tesseract language-data source.
+The worker downloads each source from the private `source-pdfs` bucket, persists page results as they complete, and updates the chapter content. A Next.js request process does not run background promises. If no worker is running, newly submitted jobs remain queued until one starts. The dashboard now stops waiting after 15 minutes but preserves the queued job and displays the worker-start command. Production deployments need a long-running worker service with network access to Supabase and the Tesseract language-data source.
 
 Optional worker and OCR settings:
 
@@ -47,3 +47,8 @@ Uploads require a `.pdf` filename, a supported PDF MIME type, a valid `%PDF-` si
 The original source is stored privately in Supabase Storage and remains in Google Drive when it was uploaded there. Page results are protected by owner-level RLS. The Resource Studio sends a chapter ID instead of a large text payload; the generation API reads saved pages and selects a bounded, page-labelled context of up to 28,000 characters. The complete extracted content remains stored with the chapter.
 
 PDF exports embed the included SIL Open Font License Noto Sans, Noto Sans Devanagari and Noto Sans Telugu fonts. DOCX text remains Unicode and declares those Noto font families for Word font fallback; the current `docx` package does not provide a supported API for embedding font binaries in the DOCX package.
+
+
+## Performance and worker reliability
+
+Fast text-only mode extracts pages using a bounded four-page concurrent pool. The durable worker renews its lease every 30 seconds while a job is active, so a long OCR/visual-analysis page is not reclaimed as a duplicate job. Balanced/OCR/visual modes remain slower because they render pages and run Tesseract or optional remote vision analysis. Keep `npm run pdf:worker` running as a separate persistent process in production.

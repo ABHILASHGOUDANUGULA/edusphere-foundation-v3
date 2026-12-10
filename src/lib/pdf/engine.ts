@@ -126,59 +126,98 @@ export async function analyzePdfBytes(bytes: Uint8Array, options: PdfEngineOptio
     const visualTargets = new Set(options.mode === "visual" ? options.visualPages.filter((number) => number >= 1 && number <= pageCount) : []);
     const pendingOcr: number[] = [];
 
-    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
-      if (await options.shouldCancel()) throw new Error("PDF_ANALYSIS_CANCELLED");
-      const cached = results.get(pageNumber);
-      if (cached && cached.classification !== "extraction_failed") {
-        if (options.mode === "balanced" && cached.text.length < 160 && cached.ocrStatus !== "completed") pendingOcr.push(pageNumber);
-        if (visualTargets.has(pageNumber) && cached.visualStatus !== "completed") {
-          const visualPage = await pdf.getPage(pageNumber);
+    if (options.mode === "fast") {
+      // Text-only extraction is CPU-bound but independent per page. A small
+      // bounded pool improves throughput without exhausting memory on long PDFs.
+      const queue = Array.from({ length: pageCount }, (_, index) => index + 1)
+        .filter((pageNumber) => !results.has(pageNumber) || results.get(pageNumber)?.classification === "extraction_failed");
+      let cursor = 0;
+      const concurrency = Math.min(4, Math.max(1, queue.length));
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (cursor < queue.length) {
+          const pageNumber = queue[cursor++];
+          if (await options.shouldCancel()) throw new Error("PDF_ANALYSIS_CANCELLED");
+          const previous = results.get(pageNumber);
+          const wasFailed = previous?.classification === "extraction_failed" || previous?.ocrStatus === "failed";
+          let pageResult: PdfPageResult;
           try {
-            await options.onProgress({ stage: "visual_analysis", pageCount, processedPages, ocrPages, failedPages, detail: `Retrying selected visual page ${pageNumber}` });
-            cached.visualText = await analyseVisualPage(pageNumber, await renderPage(visualPage));
-            cached.visualStatus = "completed";
-            cached.error = undefined;
+            const page = await pdf.getPage(pageNumber);
+            try {
+              const text = extractText((await page.getTextContent()).items);
+              pageResult = { pageNumber, classification: classifyPdfPage(text.length, false), text, ocrStatus: "not_needed", visualStatus: "not_requested", visualText: "" };
+            } finally { await page.cleanup(); }
           } catch (error) {
-            cached.visualStatus = "failed";
-            cached.error = error instanceof Error ? error.message.slice(0, 500) : "Visual analysis failed.";
-          } finally { await visualPage.cleanup(); }
-          results.set(pageNumber, cached);
-          await options.onPage(cached);
+            pageResult = { pageNumber, classification: "extraction_failed", text: "", ocrStatus: "failed", visualStatus: "not_requested", visualText: "", error: error instanceof Error ? error.message.slice(0, 500) : "Page extraction failed." };
+          }
+          results.set(pageNumber, pageResult);
+          if (!previous) processedPages++;
+          const isFailed = pageResult.classification === "extraction_failed";
+          if (isFailed && !wasFailed) failedPages++;
+          if (!isFailed && wasFailed) failedPages = Math.max(0, failedPages - 1);
+          await options.onPage(pageResult);
+          await options.onProgress({ stage: "identifying", pageCount, processedPages, ocrPages, failedPages, detail: `Extracted ${processedPages} of ${pageCount} pages (fast text mode)` });
         }
-        continue;
-      }
-      const alreadySaved = results.has(pageNumber);
-      await options.onProgress({ stage: "extracting", pageCount, processedPages, ocrPages, failedPages, detail: `Extracting page ${pageNumber}` });
-      let pageResult: PdfPageResult;
-      try {
-        const page = await pdf.getPage(pageNumber);
-        const text = extractText((await page.getTextContent()).items);
-        let hasImages = false;
-        const operators = await page.getOperatorList();
-        hasImages = operators.fnArray.some((operator) => imageOps.has(operator));
-        const classification = classifyPdfPage(text.length, hasImages);
-        pageResult = { pageNumber, classification, text, ocrStatus: pageRequiresOcr(options.mode, text.length) ? "skipped" : "not_needed", visualStatus: visualTargets.has(pageNumber) ? "failed" : "not_requested", visualText: "" };
-        await page.cleanup();
-        if (pageRequiresOcr(options.mode, text.length)) pendingOcr.push(pageNumber);
-        if (visualTargets.has(pageNumber)) {
-          const visualPage = await pdf.getPage(pageNumber);
-          try {
-            await options.onProgress({ stage: "visual_analysis", pageCount, processedPages, ocrPages, failedPages, detail: `Analyzing selected page ${pageNumber}` });
-            pageResult.visualText = await analyseVisualPage(pageNumber, await renderPage(visualPage));
-            pageResult.visualStatus = "completed";
-          } catch { pageResult.visualStatus = "failed"; }
-          finally { await visualPage.cleanup(); }
+      }));
+    } else {
+      for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+        if (await options.shouldCancel()) throw new Error("PDF_ANALYSIS_CANCELLED");
+        const cached = results.get(pageNumber);
+        if (cached && cached.classification !== "extraction_failed") {
+          if (options.mode === "balanced" && cached.text.length < 160 && cached.ocrStatus !== "completed") pendingOcr.push(pageNumber);
+          if (visualTargets.has(pageNumber) && cached.visualStatus !== "completed") {
+            const visualPage = await pdf.getPage(pageNumber);
+            try {
+              await options.onProgress({ stage: "visual_analysis", pageCount, processedPages, ocrPages, failedPages, detail: `Retrying selected visual page ${pageNumber}` });
+              cached.visualText = await analyseVisualPage(pageNumber, await renderPage(visualPage));
+              cached.visualStatus = "completed";
+              cached.error = undefined;
+            } catch (error) {
+              cached.visualStatus = "failed";
+              cached.error = error instanceof Error ? error.message.slice(0, 500) : "Visual analysis failed.";
+            } finally { await visualPage.cleanup(); }
+            results.set(pageNumber, cached);
+            await options.onPage(cached);
+          }
+          continue;
         }
-      } catch (error) {
-        pageResult = { pageNumber, classification: "extraction_failed", text: "", ocrStatus: "failed", visualStatus: "not_requested", visualText: "", error: error instanceof Error ? error.message.slice(0, 500) : "Page extraction failed." };
+        const alreadySaved = results.has(pageNumber);
+        await options.onProgress({ stage: "extracting", pageCount, processedPages, ocrPages, failedPages, detail: `Extracting page ${pageNumber}` });
+        let pageResult: PdfPageResult;
+        try {
+          const page = await pdf.getPage(pageNumber);
+          const text = extractText((await page.getTextContent()).items);
+          let hasImages = false;
+          // Fast mode only extracts selectable text. Avoid building the full
+          // operator list for every page; it is costly on large scanned books
+          // and image classification is only used to guide OCR in Balanced mode.
+          if (options.mode !== "fast") {
+            const operators = await page.getOperatorList();
+            hasImages = operators.fnArray.some((operator) => imageOps.has(operator));
+          }
+          const classification = classifyPdfPage(text.length, hasImages);
+          pageResult = { pageNumber, classification, text, ocrStatus: pageRequiresOcr(options.mode, text.length) ? "skipped" : "not_needed", visualStatus: visualTargets.has(pageNumber) ? "failed" : "not_requested", visualText: "" };
+          await page.cleanup();
+          if (pageRequiresOcr(options.mode, text.length)) pendingOcr.push(pageNumber);
+          if (visualTargets.has(pageNumber)) {
+            const visualPage = await pdf.getPage(pageNumber);
+            try {
+              await options.onProgress({ stage: "visual_analysis", pageCount, processedPages, ocrPages, failedPages, detail: `Analyzing selected page ${pageNumber}` });
+              pageResult.visualText = await analyseVisualPage(pageNumber, await renderPage(visualPage));
+              pageResult.visualStatus = "completed";
+            } catch { pageResult.visualStatus = "failed"; }
+            finally { await visualPage.cleanup(); }
+          }
+        } catch (error) {
+          pageResult = { pageNumber, classification: "extraction_failed", text: "", ocrStatus: "failed", visualStatus: "not_requested", visualText: "", error: error instanceof Error ? error.message.slice(0, 500) : "Page extraction failed." };
+        }
+        results.set(pageNumber, pageResult);
+        if (!alreadySaved) processedPages++;
+        if (pageResult.classification === "extraction_failed") failedPages++;
+        await options.onPage(pageResult);
+        await options.onProgress({ stage: "identifying", pageCount, processedPages, ocrPages, failedPages, detail: `Identified ${processedPages} of ${pageCount} pages` });
       }
-      results.set(pageNumber, pageResult);
-      if (!alreadySaved) processedPages++;
-      if (pageResult.classification === "extraction_failed") failedPages++;
-      await options.onPage(pageResult);
-      await options.onProgress({ stage: "identifying", pageCount, processedPages, ocrPages, failedPages, detail: `Identified ${processedPages} of ${pageCount} pages` });
-    }
 
+    }
     if (options.mode === "balanced" && pendingOcr.length) {
       const languages = validLanguages(options.languages);
       await options.onProgress({ stage: "ocr_processing", pageCount, processedPages, ocrPages, failedPages, detail: `Preparing OCR (${languages.join(", ")})` });

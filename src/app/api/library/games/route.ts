@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
   if (!adminView) query = query.eq("status", "published");
   const { data, error } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 503 });
-  return NextResponse.json({ games: data || [] });
+  return NextResponse.json({ games: data || [], isAdmin });
 }
 
 export async function POST(request: NextRequest) {

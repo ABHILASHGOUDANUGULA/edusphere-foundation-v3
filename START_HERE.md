@@ -11,7 +11,7 @@
 npm.cmd ci
 ```
 
-5. Apply all unapplied SQL files in `supabase/migrations` in numeric order. The new board/class-band instruction feature is in `0018_curriculum_instruction_profiles.sql`. Back up your database first.
+5. Apply all unapplied SQL files in `supabase/migrations` in numeric order. The board/class-band instruction feature is in `0018_curriculum_instruction_profiles.sql`; the Universal Resource Studio extension is in `0020_universal_resource_studio.sql`. Back up your database first.
 6. Configure Google Drive API and OAuth. Use `http://localhost:3000/api/drive/callback` as the local redirect URI. The app needs the `drive` scope to create folders and upload PDFs. Existing Google connections must reconnect to approve this scope.
 7. Start EDUSPHERE:
 
@@ -44,3 +44,8 @@ npm.cmd run build
 - `supabase/migrations/` — database migrations.
 
 Do not replace your `.env.local` with the example file. Keep your credentials in `.env.local` and keep the ZIP free of secrets.
+
+
+## Universal Resource Studio
+
+See [RESOURCE_STUDIO_SETUP.md](./RESOURCE_STUDIO_SETUP.md) for the chapter-linked multi-file editor, Monaco CDN/fallback, Supabase autosave, asset storage, versions, AI code assistance and immutable publishing workflow. Apply the new migration `0020_universal_resource_studio.sql` after all earlier migrations.

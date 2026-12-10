@@ -4,9 +4,9 @@ Google Drive is the canonical store for source PDFs. Supabase stores extracted c
 
 ## 1. Apply Supabase migrations
 
-Apply every migration that is not already present in your project's migration history, in numeric order, through `0018_curriculum_instruction_profiles.sql`. This includes the Drive, academic catalogue, resource, instruction and game migrations between 0013 and 0018. Do not skip a numbered migration just because the current feature only uses part of it.
+Apply every migration that is not already present in your project's migration history, in numeric order, through `0020_universal_resource_studio.sql`. This includes the Drive, academic catalogue, resource, instruction and game migrations between 0013 and 0018. Do not skip a numbered migration just because the current feature only uses part of it.
 
-Do not re-run migrations blindly on a live database. Back up the project and compare the migration history first. The new 0018 migration creates owner-scoped board/class-band instruction profiles.
+Do not re-run migrations blindly on a live database. Back up the project and compare the migration history first. Migration 0018 creates owner-scoped board/class-band instruction profiles. Migration 0020 adds the Universal Resource Studio; see `RESOURCE_STUDIO_SETUP.md`.
 
 ## 2. Configure Google Cloud OAuth
 

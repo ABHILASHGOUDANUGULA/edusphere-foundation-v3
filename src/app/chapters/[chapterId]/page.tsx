@@ -25,9 +25,12 @@ import {
   X,
   Save,
   FilePlus2,
+  Eye,
+  Code2,
 } from 'lucide-react';
 import './chapter-workspace.css';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import FormattedResource from '@/components/FormattedResource';
 
 const tabs = [
   { id: 'resources', label: 'Resources', icon: FolderOpen },
@@ -67,6 +70,9 @@ const resourceTypes = [
     description: 'Visual concept maps and revision material.',
     icon: Sparkles,
   },
+  { title: 'Interactive Activities', description: 'Drag-and-drop tasks, quizzes and animations.', icon: Puzzle },
+  { title: '2D / 3D Games', description: 'Playable HTML5 and Three.js learning games.', icon: Code2 },
+  { title: 'Simulations & Models', description: 'Virtual experiments and interactive models.', icon: Eye },
 ];
 
 type Resource = {
@@ -97,6 +103,12 @@ export default function ChapterWorkspace() {
   const [activeTab, setActiveTab] = useState('resources');
   const [resources, setResources] = useState<Resource[]>([]);
   const [storageReady, setStorageReady] = useState(false);
+  const [viewingResource, setViewingResource] = useState<Resource | null>(null);
+  const [showResourceCode, setShowResourceCode] = useState(false);
+  const [resourceCode, setResourceCode] = useState('');
+  const [resourceSaving, setResourceSaving] = useState(false);
+  const [resourceSaveError, setResourceSaveError] = useState('');
+  const [resourceSaveMessage, setResourceSaveMessage] = useState('');
 
   const [showEditor, setShowEditor] = useState(false);
   const [selectedType, setSelectedType] = useState('Lesson Plans');
@@ -429,13 +441,41 @@ async function analyzeNCERTPdf() {
 
   const visibleResources = resources.filter((resource) => {
     const matchesFilter =
-      activeFilter === 'All' || resource.type === activeFilter;
+      activeFilter === 'All' || resourceCategory(resource.type) === activeFilter;
 
     const searchText =
       `${resource.title} ${resource.description} ${resource.content}`.toLowerCase();
 
     return matchesFilter && searchText.includes(search.toLowerCase());
   });
+
+  function resourceCategory(type: string) {
+    const normalized = type.toLowerCase().replace(/[_-]+/g, ' ').trim();
+    if (normalized.includes('lesson plan')) return 'Lesson Plans';
+    if (normalized.includes('note')) return 'Student Notes';
+    if (normalized.includes('worksheet') || normalized.includes('assessment') || normalized.includes('question')) return 'Worksheets';
+    if (normalized.includes('presentation')) return 'Presentations';
+    if (normalized.includes('mind map')) return 'Mind Maps';
+    if (normalized.includes('tlm') || normalized.includes('teaching') || normalized.includes('activity') || normalized.includes('project')) return 'Teaching Learning Materials';
+    return type;
+  }
+
+  async function saveResourceCode() {
+    if (!viewingResource || !supabase || resourceSaving) return;
+    setResourceSaving(true);
+    setResourceSaveError('');
+    setResourceSaveMessage('');
+    const { error } = await supabase.from('chapter_resource_drafts')
+      .update({ content: resourceCode, updated_at: new Date().toISOString() })
+      .eq('id', viewingResource.id).eq('chapter_id', chapterId);
+    setResourceSaving(false);
+    if (error) { setResourceSaveError(`Could not save this resource: ${error.message}`); return; }
+    const updated = { ...viewingResource, content: resourceCode };
+    setViewingResource(updated);
+    setResources((current) => current.map((item) => item.id === updated.id ? updated : item));
+    setShowResourceCode(false);
+    setResourceSaveMessage('Saved to your chapter resources.');
+  }
 
   return (
     <main className="chapter-page">
@@ -491,13 +531,14 @@ async function analyzeNCERTPdf() {
             </p>
           </div>
 
-          <button
-            className="chapter-add-button"
-            onClick={() => openEditor()}
-          >
-            <Plus size={16} />
-            Add resource
-          </button>
+          <div style={{display:'flex',gap:9,flexWrap:'wrap'}}>
+            <Link href={`/chapters/${chapterId}/studio`} className="chapter-add-button" style={{textDecoration:'none',background:'#292b55'}}>
+              <Code2 size={16} /> Universal Resource Studio
+            </Link>
+            <button className="chapter-add-button" onClick={() => openEditor()}>
+              <Plus size={16} /> Add resource
+            </button>
+          </div>
         </div>
 
         <nav className="chapter-tabs">
@@ -528,9 +569,7 @@ async function analyzeNCERTPdf() {
 
             <div className="chapter-resource-grid">
               {resourceTypes.map(({ title, description, icon: Icon }) => {
-                const count = resources.filter(
-                  (resource) => resource.type === title
-                ).length;
+                const count = resources.filter((resource) => resourceCategory(resource.type) === title).length;
 
                 return (
                   <article className="chapter-resource-card" key={title}>
@@ -542,9 +581,14 @@ async function analyzeNCERTPdf() {
                     <span className="resource-count">
                       {count} saved
                     </span>
-                    <button onClick={() => openEditor(title)}>
-                      Create resource <ChevronRight size={14} />
+                    <button onClick={() => {
+                      setActiveFilter(title);
+                      document.querySelector('.saved-resources')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}>
+                      View {count} resource{count === 1 ? '' : 's'} <ChevronRight size={14} />
                     </button>
+                    <button className="resource-create-link" onClick={() => openEditor(title)}><Plus size={14}/> Create resource</button>
+                    <Link className="resource-create-link" href={`/chapters/${chapterId}/studio`} style={{display:'flex',alignItems:'center',gap:5,marginTop:8,color:'#6557d7',fontSize:11,fontWeight:700,textDecoration:'none'}}><Code2 size={14}/> Open Editor</Link>
                   </article>
                 );
               })}
@@ -608,7 +652,7 @@ async function analyzeNCERTPdf() {
                       </div>
 
                       <div className="saved-resource-details">
-                        <span>{resource.type}</span>
+                        <span>{resourceCategory(resource.type)}</span>
                         <h4>{resource.title}</h4>
                         <p>
                           {resource.description ||
@@ -628,12 +672,14 @@ async function analyzeNCERTPdf() {
                         <Trash2 size={17} />
                       </button>
 
-                      <details className="resource-view">
-                        <summary>View content</summary>
-                        <div className="resource-content-preview">
-                          {resource.content}
-                        </div>
-                      </details>
+                      <Link className="resource-open" href={`/chapters/${chapterId}/studio?resource=${resource.id}`} style={{textDecoration:'none'}}><Code2 size={15}/> Open Editor</Link>
+                      <button className="resource-open" onClick={() => {
+                        setViewingResource(resource);
+                        setResourceCode(resource.content);
+                        setShowResourceCode(false);
+                        setResourceSaveError('');
+                        setResourceSaveMessage('');
+                      }}><Eye size={15}/> Open resource</button>
                     </article>
                   ))}
                 </div>
@@ -689,6 +735,32 @@ async function analyzeNCERTPdf() {
       <footer className="chapter-footer">
         EDUSPHERE · UNIVERSAL EDUCATIONAL RESOURCE HUB
       </footer>
+
+      {viewingResource && (
+        <div className="resource-modal-backdrop resource-reader-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setViewingResource(null);
+        }}>
+          <section className="resource-modal resource-reader" role="dialog" aria-modal="true" aria-labelledby="resource-reader-title">
+            <div className="resource-modal-header">
+              <div><span>{resourceCategory(viewingResource.type)} · {chapter}</span><h2 id="resource-reader-title">{viewingResource.title}</h2></div>
+              <button onClick={() => setViewingResource(null)} aria-label="Close resource"><X size={20}/></button>
+            </div>
+            <div className="resource-reader-actions">
+              <button type="button" onClick={() => { setShowResourceCode((value) => !value); setResourceSaveError(''); }}><Code2 size={16}/>{showResourceCode ? 'Hide code' : 'See code'}</button>
+              {showResourceCode && <button type="button" onClick={() => void saveResourceCode()} disabled={resourceSaving}><Save size={15}/>{resourceSaving ? 'Saving…' : 'Save changes'}</button>}
+            </div>
+            {resourceSaveError && <p className="ai-error-message" role="alert">{resourceSaveError}</p>}
+            {resourceSaveMessage && <p className="ai-success-message" role="status">{resourceSaveMessage}</p>}
+            {showResourceCode ? (
+              <label className="resource-code-editor">HTML / resource source<textarea spellCheck={false} value={resourceCode} onChange={(event) => setResourceCode(event.target.value)} /></label>
+            ) : /^\s*<!doctype html|^\s*<html[\s>]/i.test(viewingResource.content) ? (
+              <iframe className="resource-html-preview" title={`${viewingResource.title} preview`} sandbox="" srcDoc={viewingResource.content}/>
+            ) : (
+              <div className="resource-reader-content"><FormattedResource content={viewingResource.content}/></div>
+            )}
+          </section>
+        </div>
+      )}
 
       {showEditor && (
         <div

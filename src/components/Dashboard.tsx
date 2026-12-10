@@ -81,7 +81,7 @@ const MAJOR_BOARDS = [
 
 const NAV: { id: Section; label: string; description: string; icon: typeof UploadCloud }[] = [
   { id: "hub", label: "Resource Hub", description: "Browse resources by board and chapter", icon: Library },
-  { id: "upload", label: "Create Resources", description: "Analyse chapter PDFs and generate materials", icon: UploadCloud },
+  { id: "upload", label: "Resource Studio", description: "Generate and edit chapter resources", icon: UploadCloud },
   { id: "drive", label: "Google Drive", description: "Connect and browse your PDF library", icon: HardDrive },
   { id: "manual", label: "Create Manually", description: "Upload a PDF and choose its folder path", icon: FolderPlus },
   { id: "ai-settings", label: "AI Provider Settings", description: "Check server-side AI configuration", icon: Settings2 },
@@ -490,31 +490,12 @@ useEffect(() => {
     );
   }, [drafts, search]);
 
-  const hubBoards = useMemo(() => [...new Set([...MAJOR_BOARDS, ...catalogBoards, ...hubChaptersCatalog.map((item) => boardLabel(item.curriculum)), ...hubDrafts.map((item) => boardLabel(item.curriculum))])].sort(), [catalogBoards, hubChaptersCatalog, hubDrafts]);
-  const hubGrades = useMemo(() => [...new Set([
-    ...classes.map((item) => item.name),
-    ...hubChaptersCatalog.filter((item) => !hubBoard || boardLabel(item.curriculum) === hubBoard).map((item) => classes.find((row) => row.id === item.class_id)?.name || ""),
-    ...hubDrafts.filter((item) => !hubBoard || boardLabel(item.curriculum) === hubBoard).map((item) => item.grade),
-  ].filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [hubChaptersCatalog, hubDrafts, hubBoard, classes]);
-  const hubSubjects = useMemo(() => [...new Set([
-    ...subjects.filter((item) => classes.find((row) => row.name === hubGrade)?.id === item.class_id).map((item) => item.name),
-    ...hubChaptersCatalog.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || classes.find((row) => row.id === item.class_id)?.name === hubGrade)).map((item) => subjects.find((row) => row.id === item.subject_id)?.name || ""),
-    ...hubDrafts.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || item.grade === hubGrade)).map((item) => item.subject),
-  ].filter(Boolean))].sort(), [hubChaptersCatalog, hubDrafts, hubBoard, hubGrade, classes, subjects]);
-  const hubChapters = useMemo(() => [...new Set([
-    ...hubChaptersCatalog.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || classes.find((row) => row.id === item.class_id)?.name === hubGrade) && (!hubSubject || subjects.find((row) => row.id === item.subject_id)?.name === hubSubject)).map((item) => item.lesson_name),
-    ...hubDrafts.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || item.grade === hubGrade) && (!hubSubject || item.subject === hubSubject)).map((item) => item.chapter),
-    ...drivePdfOptions.flatMap((item) => {
-      const parts = item.folder_path.split("/").filter(Boolean);
-      if (parts.length < 4) return [];
-      const hasChapterFolder = parts.length >= 5;
-      const driveBoard = boardLabel(parts[1]);
-      const driveGrade = normalizeClassName(parts[2]);
-      const driveSubject = normalizeSubjectName(parts[3]);
-      const driveChapter = hasChapterFolder ? parts[4] : item.file_name.replace(/\.pdf$/i, "");
-      return (!hubBoard || driveBoard === hubBoard) && (!hubGrade || driveGrade === hubGrade) && (!hubSubject || driveSubject === hubSubject) ? [driveChapter || item.file_name.replace(/\.pdf$/i, "")] : [];
-    }),
-  ].filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [hubChaptersCatalog, hubDrafts, drivePdfOptions, hubBoard, hubGrade, hubSubject, classes, subjects]);
+  // The Resource Hub is a generated-resource catalogue, not a list of configured boards.
+  // A board appears only after at least one saved resource exists for that board.
+  const hubBoards = useMemo(() => [...new Set(hubDrafts.map((item) => boardLabel(item.curriculum)).filter((value) => value && value !== "Unspecified board"))].sort(), [hubDrafts]);
+  const hubGrades = useMemo(() => [...new Set(hubDrafts.filter((item) => boardLabel(item.curriculum) === hubBoard).map((item) => item.grade).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [hubDrafts, hubBoard]);
+  const hubSubjects = useMemo(() => [...new Set(hubDrafts.filter((item) => boardLabel(item.curriculum) === hubBoard && item.grade === hubGrade).map((item) => item.subject).filter(Boolean))].sort(), [hubDrafts, hubBoard, hubGrade]);
+  const hubChapters = useMemo(() => [...new Set(hubDrafts.filter((item) => boardLabel(item.curriculum) === hubBoard && item.grade === hubGrade && item.subject === hubSubject).map((item) => item.chapter).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [hubDrafts, hubBoard, hubGrade, hubSubject]);
   const hubActivities = useMemo(() => hubDrafts.filter((item) => (!hubBoard || boardLabel(item.curriculum) === hubBoard) && (!hubGrade || item.grade === hubGrade) && (!hubSubject || item.subject === hubSubject) && (!hubChapter || item.chapter === hubChapter) && (!hubType || item.resourceType === hubType) && (!hubSearch || `${item.title} ${item.resourceType} ${item.chapter}`.toLocaleLowerCase().includes(hubSearch.toLocaleLowerCase()))), [hubDrafts, hubBoard, hubGrade, hubSubject, hubChapter, hubType, hubSearch]);
 
   function navigate(section: Section) {
@@ -633,7 +614,11 @@ useEffect(() => {
       setPdfAnalysisJob({ id: analysisId, status: queued.reused ? "completed" : "queued", pageCount: Number(queued.pageCount || 0), processedPages: 0, scannedPages: 0, failedPages: 0, fileName: file.name, detail: queued.reused ? "Reusing the saved analysis" : "Waiting for a PDF worker" });
 
       let finalResult: Analysis | null = null;
+      const pollingStartedAt = Date.now();
       while (true) {
+        if (Date.now() - pollingStartedAt > 15 * 60 * 1000) {
+          throw new Error("The PDF job is saved, but processing has not finished after 15 minutes. Check that the EDUSPHERE PDF worker is running (npm.cmd run pdf:worker) and that migration 0019 is applied. Your queued job has been preserved.");
+        }
         const statusResponse = await fetch(`/api/documents/analyze/${analysisId}`, { cache: "no-store" });
         const statusData = await statusResponse.json().catch(() => null);
         if (!statusResponse.ok || !statusData?.success) throw new Error(statusData?.error || "Unable to read PDF analysis progress.");
@@ -965,7 +950,7 @@ async function saveInstruction() {
 
         <div className="es-nav-label">WORKSPACE</div>
         <nav className="es-nav">
-          {NAV.map((item) => {
+          {NAV.filter((item) => ["hub", "upload", "drive", "instructions"].includes(item.id)).map((item) => {
             const Icon = item.icon;
             return (
               <button key={item.id} className={`es-nav-item ${active === item.id ? "is-active" : ""}`} onClick={() => navigate(item.id)}>
@@ -1017,7 +1002,7 @@ async function saveInstruction() {
           {active === "hub" && (
             <section className="es-page-stack">
               <div className="es-welcome-banner"><div className="es-welcome-copy"><AppBadge tone="purple">YOUR RESOURCE LIBRARY</AppBadge><h2>Find a resource. <span>Open and take it to class.</span></h2><p>Browse saved resources through your board, class, subject, chapter and activity. Your drafts stay private to your account.</p></div><div className="es-banner-art" aria-hidden="true"><div className="es-art-orbit es-art-orbit-one"/><div className="es-art-orbit es-art-orbit-two"/><div className="es-art-core"><Library size={38}/></div><div className="es-art-float es-art-float-one"><BookOpen size={19}/></div><div className="es-art-float es-art-float-two"><FileText size={19}/></div><div className="es-art-float es-art-float-three"><GraduationCap size={20}/></div></div></div>
-              <section className="es-panel"><div className="es-panel-heading"><div><div className="es-eyebrow">BROWSE FOLDERS</div><h2>Choose your curriculum path</h2><p>Choose from major boards, then browse the academic class and subject catalogue and chapter folders indexed from Google Drive.</p></div><AppBadge tone="blue">{hubDrafts.length} resources</AppBadge></div>
+              <section className="es-panel"><div className="es-panel-heading"><div><div className="es-eyebrow">BROWSE FOLDERS</div><h2>Choose your curriculum path</h2><p>Only boards with saved generated resources appear here. Choose a board, then browse the classes, subjects, chapters and resources that actually exist.</p></div><AppBadge tone="blue">{hubDrafts.length} resources</AppBadge></div>
                 <div className="hub-breadcrumbs" aria-label="Resource browsing path">
                   <button type="button" onClick={() => { setHubBoard(""); setHubGrade(""); setHubSubject(""); setHubChapter(""); setHubType(""); setHubSelected(null); }}>All boards</button>
                   {hubBoard && <><span>›</span><button type="button" onClick={() => { setHubGrade(""); setHubSubject(""); setHubChapter(""); setHubType(""); setHubSelected(null); }}>{hubBoard}</button></>}
@@ -1035,7 +1020,7 @@ async function saveInstruction() {
                     return <button key={type} className={`es-resource-type ${hubSelected?.id === saved?.id && saved ? "is-selected" : ""}`} onClick={() => saved ? setHubSelected(saved) : openHubResource(type)}><span className="es-resource-type-icon"><FileText size={19}/></span><span><strong>{type}</strong><small>{saved ? `Saved draft · ${new Date(saved.createdAt).toLocaleDateString()}` : "Not created yet · Open resource studio"}</small></span><span className="es-check"><ArrowRight size={14}/></span></button>;
                   })}
                 </div><p className="es-footnote">Select an existing draft to preview and download it, or select a resource not yet created to open the chapter-specific generator.</p></>}
-                {!hubBoards.length && <p className="es-muted">Your library is empty. Upload and analyse a chapter PDF, then create your first activity.</p>}
+                {!hubBoards.length && <p className="es-muted">No generated resources are available yet. Connect Google Drive, choose a chapter and run automation to create your first resources.</p>}
               </section>
               {hubSelected && <section className="es-panel"><div className="es-panel-heading"><div><AppBadge tone="success">{hubSelected.resourceType}</AppBadge><h2>{hubSelected.title}</h2><p>{boardLabel(hubSelected.curriculum)} · {hubSelected.grade} · {hubSelected.subject} · {hubSelected.chapter}</p></div><div className="es-export-actions"><button className="es-secondary-button" onClick={() => { setDraft(hubSelected); setDraftTitle(hubSelected.title); setDraftContent(hubSelected.content); setCurriculum(boardLabel(hubSelected.curriculum)); setGrade(hubSelected.grade); setSubject(hubSelected.subject); setChapter(hubSelected.chapter); setChapterId(hubSelected.chapterId || ""); navigate("upload"); }}><FileText size={15}/> Edit</button>{hubSelected.resourceType === "Presentation" && <button className="es-secondary-button" onClick={() => void exportPowerPoint(hubSelected)}><ArrowDownToLine size={15}/> PowerPoint</button>}<button className="es-secondary-button" onClick={() => void exportHubResource(hubSelected, "docx")}><ArrowDownToLine size={15}/> Word</button><button className="es-secondary-button" onClick={() => void exportHubResource(hubSelected, "pdf")}><ArrowDownToLine size={15}/> PDF</button></div></div>{hubSelected.resourceType === "Interactive Worksheet" ? <InteractiveWorksheet content={hubSelected.content}/> : <FormattedResource content={hubSelected.content}/>}</section>}
             </section>

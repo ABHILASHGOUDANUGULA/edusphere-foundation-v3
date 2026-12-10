@@ -72,7 +72,7 @@ begin
   update public.pdf_analysis_records r
   set status = 'extracting',
       worker_id = left(p_worker_id, 120),
-      lease_expires_at = now() + interval '2 minutes',
+      lease_expires_at = now() + interval '10 minutes',
       started_at = coalesce(r.started_at, now()),
       updated_at = now()
   where r.id = (

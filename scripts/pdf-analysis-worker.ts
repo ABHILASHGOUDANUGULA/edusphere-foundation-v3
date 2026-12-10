@@ -86,7 +86,7 @@ async function runJob(job: Job) {
         processed_pages: progress.processedPages,
         scanned_pages: progress.ocrPages,
         failed_pages: progress.failedPages,
-        lease_expires_at: new Date(Date.now() + 120_000).toISOString(),
+        lease_expires_at: new Date(Date.now() + 600_000).toISOString(),
         extraction_metadata: { progress: progress.detail || "", worker: workerId },
         updated_at: new Date().toISOString(),
       }).eq("id", job.id).eq("owner_id", job.owner_id);
@@ -102,7 +102,7 @@ async function runJob(job: Job) {
     processed_pages: result.pages.length,
     scanned_pages: result.ocrPages,
     failed_pages: result.failedPages,
-    lease_expires_at: new Date(Date.now() + 120_000).toISOString(),
+    lease_expires_at: new Date(Date.now() + 600_000).toISOString(),
     updated_at: new Date().toISOString(),
   }).eq("id", job.id).eq("owner_id", job.owner_id);
 
@@ -158,6 +158,11 @@ async function main() {
     }
     const job = Array.isArray(data) ? data[0] as Job | undefined : data as Job | null;
     if (!job) { await pause(pollIntervalMs); continue; }
+    const heartbeat = setInterval(() => {
+      void db.from('pdf_analysis_records').update({ lease_expires_at: new Date(Date.now() + 600_000).toISOString(), updated_at: new Date().toISOString() })
+        .eq('id', job.id).eq('owner_id', job.owner_id)
+        .then(({ error }) => { if (error) console.error('PDF worker heartbeat failed', { analysisId: job.id, message: error.message }); });
+    }, 30_000);
     try {
       await runJob(job);
     } catch (reason) {
@@ -171,6 +176,8 @@ async function main() {
         error_message: cancelled ? null : message.slice(0, 700),
         updated_at: new Date().toISOString(),
       }).eq("id", job.id).eq("owner_id", job.owner_id);
+    } finally {
+      clearInterval(heartbeat);
     }
   }
   console.info("EDUSPHERE PDF worker stopped.");
